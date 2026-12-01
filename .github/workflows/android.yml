@@ -123,8 +123,8 @@ jobs:
           digest=hashlib.sha256(p.read_bytes()).hexdigest()
           (p.parent/(p.name+'.sha256')).write_text(digest+'  '+p.name+'\n')
           if os.environ['SIGNED']=='true':
-              certs=re.findall(r'Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)',pathlib.Path(os.environ['RUNNER_TEMP'],'st-verify.txt').read_text())
-              assert len(certs)==1 and certs[0].lower()==v['signerSha256'], 'Unexpected signing certificate'
+              certs=re.findall(r'(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?)\s*:?\s+certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\b',pathlib.Path(os.environ['RUNNER_TEMP'],'st-verify.txt').read_text(),flags=re.I)
+              assert certs and {c.lower() for c in certs}=={v['signerSha256'].lower()}, 'Unexpected signing certificate'
               manifest=dict(v,packageName='com.securetunnel.vpn',asset=p.name,sha256=digest,size=p.stat().st_size)
               (p.parent/'update.json').write_text(json.dumps(manifest,separators=(',',':')))
           PY
