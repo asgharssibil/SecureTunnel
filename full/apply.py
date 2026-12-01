@@ -51,3 +51,22 @@ replace(theme, 'primary = SingBoxPrimary,\n        secondary = SingBoxPrimaryDar
 dest = base / "secure"
 dest.mkdir(exist_ok=True)
 shutil.copy2(overlay / "PrivacyActivity.kt", dest / "PrivacyActivity.kt")
+
+# v0.3.0 subscription overlay
+version = root / "version.properties"
+version.write_text(re.sub(r"^VERSION_NAME=.*$", "VERSION_NAME=0.3.0", re.sub(r"^VERSION_CODE=.*$", "VERSION_CODE=753", version.read_text(), flags=re.M), flags=re.M))
+replace(manifest, '<activity android:name=".secure.PrivacyActivity"', '<activity android:name=".secure.SubscriptionActivity" android:exported="false" android:theme="@style/AppTheme" />\n        <activity android:name=".secure.PrivacyActivity"')
+# Expose subscription management in the existing navigation without removing native tabs.
+s = main.read_text()
+s = s.replace('label = { Text("Privacy") },', 'label = { Text("Subscriptions") },')
+s = s.replace('io.nekohasekai.sfa.secure.PrivacyActivity::class.java', 'io.nekohasekai.sfa.secure.SubscriptionActivity::class.java')
+main.write_text(s)
+qr = base / "compose/screen/qrscan/QRScanViewModel.kt"
+replace(qr, 'val uri = Uri.parse(value)\n            if (uri.scheme != "sing-box"', '''val uri = Uri.parse(value)
+            if (uri.scheme in listOf("https", "http", "vless", "vmess", "trojan", "ss", "hysteria2", "hy2")) {
+                _uiState.update { it.copy(result = QRScanResult.RemoteProfile(uri)) }
+                return true
+            }
+            if (uri.scheme != "sing-box"''')
+for name in ("SubscriptionActivity.kt", "SubscriptionCodec.kt", "SubscriptionStore.kt"):
+    shutil.copy2(overlay / name, dest / name)

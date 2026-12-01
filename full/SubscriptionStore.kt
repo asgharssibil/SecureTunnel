@@ -1,0 +1,95 @@
+package io.nekohasekai.sfa.secure
+
+import android.content.Context
+import android.util.AtomicFile
+import androidx.work.*
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.sfa.compose.screen.configuration.ProfileImportHandler
+import io.nekohasekai.sfa.database.ProfileManager
+import io.nekohasekai.sfa.database.Settings
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+data class Subscription(val id:String,val name:String,val url:String,val profileId:Long,val count:Int,val skipped:Int,val updated:Long,val auto:Boolean,val generated:Boolean) {
+    fun json()=JSONObject().put("id",id).put("name",name).put("url",url).put("profileId",profileId).put("count",count).put("skipped",skipped).put("updated",updated).put("auto",auto).put("generated",generated)
+    companion object { fun from(j:JSONObject)=Subscription(j.getString("id"),j.getString("name"),j.getString("url"),j.getLong("profileId"),j.getInt("count"),j.getInt("skipped"),j.getLong("updated"),j.getBoolean("auto"),j.optBoolean("generated",false)) }
+}
+class SubscriptionStore(private val context:Context) {
+    companion object { private val mutex=Mutex() }
+    private val prefs=context.getSharedPreferences("secure_subscriptions_v3",Context.MODE_PRIVATE)
+    fun list():List<Subscription> {
+        val a=JSONArray(prefs.getString("items","[]"))
+        return (0 until a.length()).map{Subscription.from(a.getJSONObject(it))}
+    }
+    private fun save(items:List<Subscription>) { check(prefs.edit().putString("items",JSONArray(items.map{it.json()}).toString()).commit()) }
+    private fun fetch(raw:String):String {
+        var url=URL(raw)
+        repeat(5) {
+            require(url.protocol=="https" && url.userInfo==null){"Only HTTPS subscriptions without URL userinfo"}
+            val c=url.openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false;c.useCaches=false
+                c.setRequestProperty("User-Agent","SecureTunnel/0.3.0 sing-box")
+                val code=c.responseCode
+                if(code in 300..399) { url=URL(url,c.getHeaderField("Location") ?: error("Missing redirect")); return@repeat }
+                require(code in 200..299){"Subscription server returned HTTP $code"}
+                return c.inputStream.bufferedReader(Charsets.UTF_8).use{reader->
+                    val b=CharArray(8192);val s=StringBuilder()
+                    while(true){val n=reader.read(b);if(n<0)break;s.append(b,0,n);require(s.length<=8_000_000){"Subscription too large"}}
+                    s.toString()
+                }
+            } finally {c.disconnect()}
+        }
+        error("Too many redirects")
+    }
+    suspend fun add(name:String,input:String):Subscription=withContext(Dispatchers.IO){mutex.withLock{
+        val raw=input.trim(); val url=if(raw.startsWith("https://")) raw.substringBefore("#") else ""
+        require(!raw.startsWith("http://")){"HTTP subscriptions are not supported; use HTTPS"}
+        val result=SubscriptionCodec.parseBody(if(url.isNotEmpty()) fetch(url) else raw)
+        Libbox.checkConfig(result.config)
+        val title=name.trim().ifBlank{if(url.isNotEmpty()) URL(url).host else "Imported servers"}.take(80)
+        val profile=when(val p=ProfileImportHandler(context).importJsonConfiguration(result.config,title)){
+            is ProfileImportHandler.ImportResult.Success -> p.profile
+            is ProfileImportHandler.ImportResult.Error -> error("Core rejected the imported profile")
+        }
+        val item=Subscription(UUID.randomUUID().toString(),title,url,profile.id,result.count,result.skipped,System.currentTimeMillis(),url.isNotEmpty(),result.generated)
+        save(list()+item); schedule(context);item
+    }}
+    suspend fun refresh(id:String):Subscription=withContext(Dispatchers.IO){mutex.withLock{
+        val items=list(); val old=items.first{it.id==id}; require(old.url.isNotEmpty())
+        val result=SubscriptionCodec.parseBody(fetch(old.url)); Libbox.checkConfig(result.config)
+        val profile=ProfileManager.get(old.profileId) ?: error("Profile deleted; import subscription again")
+        val f=AtomicFile(File(profile.typed.path)); val stream=f.startWrite()
+        try {stream.write(result.config.toByteArray(Charsets.UTF_8));f.finishWrite(stream)} catch(e:Exception){f.failWrite(stream);throw e}
+        val item=old.copy(count=result.count,skipped=result.skipped,updated=System.currentTimeMillis(),generated=result.generated)
+        save(items.map{if(it.id==id)item else it});item
+    }}
+    suspend fun setAuto(id:String,enabled:Boolean)=withContext(Dispatchers.IO){mutex.withLock{save(list().map{if(it.id==id)it.copy(auto=enabled&&it.url.isNotEmpty()) else it});schedule(context)}}
+    suspend fun select(id:String)=withContext(Dispatchers.IO){mutex.withLock{ val p=list().first{it.id==id};require(ProfileManager.get(p.profileId)!=null);Settings.selectedProfile=p.profileId }}
+    suspend fun remove(id:String)=withContext(Dispatchers.IO){mutex.withLock{save(list().filterNot{it.id==id});schedule(context)}}
+    private fun schedule(context:Context){
+        val w=WorkManager.getInstance(context)
+        if(list().none{it.auto}) {w.cancelUniqueWork("secure-subscriptions-daily");return}
+        val request=PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(24,TimeUnit.HOURS).setInitialDelay(24,TimeUnit.HOURS).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
+        w.enqueueUniquePeriodicWork("secure-subscriptions-daily",ExistingPeriodicWorkPolicy.KEEP,request)
+    }
+}
+class SubscriptionRefreshWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
+    override suspend fun doWork():Result {
+        val s=SubscriptionStore(applicationContext)
+        var failed=false
+        for(item in s.list().filter{it.auto&&it.url.isNotEmpty()}) {
+            if(runCatching{s.refresh(item.id)}.isFailure) failed=true
+        }
+        return if(failed)Result.retry() else Result.success()
+    }
+}
