@@ -82,6 +82,10 @@ jobs:
           SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
           SIGNED=false
+          if [ -z "${ST_SIGNING_BUNDLE:-}" ]; then
+            echo '::error::Permanent release signing secret is missing. Refusing to publish an incompatible APK.'
+            exit 1
+          fi
           if [ -n "${ST_SIGNING_BUNDLE:-}" ]; then
             umask 077
             KEY="$(mktemp "$RUNNER_TEMP/secure-signing.XXXXXX")"
