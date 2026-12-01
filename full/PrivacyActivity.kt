@@ -95,9 +95,13 @@ class PrivacyActivity : ComponentActivity() {
             setBackgroundColor(navy)
             layoutDirection = View.LAYOUT_DIRECTION_LTR
             setOnApplyWindowInsetsListener { v, insets ->
-                val bars = if (android.os.Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.systemBars()) else null
-                @Suppress("DEPRECATION")
-                v.setPadding(dp(20), dp(20)+(bars?.top ?: insets.systemWindowInsetTop), dp(20), dp(20)+(bars?.bottom ?: insets.systemWindowInsetBottom))
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                    v.setPadding(dp(20), dp(20)+bars.top, dp(20), dp(20)+bars.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(dp(20), dp(20)+insets.systemWindowInsetTop, dp(20), dp(20)+insets.systemWindowInsetBottom)
+                }
                 insets
             }
         }
