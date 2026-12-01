@@ -31,22 +31,31 @@ class SubscriptionStore(private val context:Context) {
         return (0 until a.length()).map{Subscription.from(a.getJSONObject(it))}
     }
     private fun save(items:List<Subscription>) { check(prefs.edit().putString("items",JSONArray(items.map{it.json()}).toString()).commit()) }
-    private fun fetch(raw:String):String {
+    private data class Fetched(val body:String,val title:String)
+    private fun cleanName(raw:String):String = raw.replace(Regex("[\\p{Cntrl}]"), " ").trim().take(80)
+    private fun headerTitle(c:HttpURLConnection):String {
+        val raw=c.getHeaderField("profile-title")?.trim().orEmpty()
+        if(raw.startsWith("base64:",true)) return runCatching { cleanName(String(android.util.Base64.decode(raw.substringAfter(':'),android.util.Base64.DEFAULT),Charsets.UTF_8)) }.getOrDefault("")
+        return cleanName(raw)
+    }
+    private fun fetch(raw:String):Fetched {
         var url=URL(raw)
         repeat(5) {
             require(url.protocol=="https" && url.userInfo==null){"Only HTTPS subscriptions without URL userinfo"}
             val c=url.openConnection() as HttpURLConnection
             try {
                 c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false;c.useCaches=false
-                c.setRequestProperty("User-Agent","SecureTunnel/0.3.0 sing-box")
+                c.setRequestProperty("User-Agent","SecureTunnel/0.4.0 sing-box")
                 val code=c.responseCode
                 if(code in 300..399) { url=URL(url,c.getHeaderField("Location") ?: error("Missing redirect")); return@repeat }
                 require(code in 200..299){"Subscription server returned HTTP $code"}
-                return c.inputStream.bufferedReader(Charsets.UTF_8).use{reader->
+                val title=headerTitle(c)
+                val body=c.inputStream.bufferedReader(Charsets.UTF_8).use{reader->
                     val b=CharArray(8192);val s=StringBuilder()
                     while(true){val n=reader.read(b);if(n<0)break;s.append(b,0,n);require(s.length<=8_000_000){"Subscription too large"}}
                     s.toString()
                 }
+                return Fetched(body,title)
             } finally {c.disconnect()}
         }
         error("Too many redirects")
@@ -54,9 +63,11 @@ class SubscriptionStore(private val context:Context) {
     suspend fun add(name:String,input:String):Subscription=withContext(Dispatchers.IO){mutex.withLock{
         val raw=input.trim(); val url=if(raw.startsWith("https://")) raw.substringBefore("#") else ""
         require(!raw.startsWith("http://")){"HTTP subscriptions are not supported; use HTTPS"}
-        val result=SubscriptionCodec.parseBody(if(url.isNotEmpty()) fetch(url) else raw)
+        val fetched=if(url.isNotEmpty()) fetch(url) else Fetched(raw,"")
+        val result=SubscriptionCodec.parseBody(fetched.body)
         Libbox.checkConfig(result.config)
-        val title=name.trim().ifBlank{if(url.isNotEmpty()) URL(url).host else "Imported servers"}.take(80)
+        val fragment=if(url.isNotEmpty()) cleanName(android.net.Uri.decode(raw.substringAfter("#",""))) else ""
+        val title=cleanName(name).ifBlank { fetched.title.ifBlank { fragment.ifBlank { if(url.isNotEmpty()) URL(url).host else "Imported servers" } } }
         val profile=when(val p=ProfileImportHandler(context).importJsonConfiguration(result.config,title)){
             is ProfileImportHandler.ImportResult.Success -> p.profile
             is ProfileImportHandler.ImportResult.Error -> error("Core rejected the imported profile")
@@ -66,7 +77,7 @@ class SubscriptionStore(private val context:Context) {
     }}
     suspend fun refresh(id:String):Subscription=withContext(Dispatchers.IO){mutex.withLock{
         val items=list(); val old=items.first{it.id==id}; require(old.url.isNotEmpty())
-        val result=SubscriptionCodec.parseBody(fetch(old.url)); Libbox.checkConfig(result.config)
+        val result=SubscriptionCodec.parseBody(fetch(old.url).body); Libbox.checkConfig(result.config)
         // A truncated or partly unsupported refresh must not silently remove working servers.
         require(result.skipped == 0 || result.skipped <= old.skipped && result.count >= old.count) { "Partial refresh rejected" }
         val profile=ProfileManager.get(old.profileId) ?: error("Profile deleted; import subscription again")

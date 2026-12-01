@@ -54,7 +54,7 @@ shutil.copy2(overlay / "PrivacyActivity.kt", dest / "PrivacyActivity.kt")
 
 # v0.3.0 subscription overlay
 version = root / "version.properties"
-version.write_text(re.sub(r"^VERSION_NAME=.*$", "VERSION_NAME=0.3.0", re.sub(r"^VERSION_CODE=.*$", "VERSION_CODE=753", version.read_text(), flags=re.M), flags=re.M))
+version.write_text(re.sub(r"^VERSION_NAME=.*$", "VERSION_NAME=0.4.0", re.sub(r"^VERSION_CODE=.*$", "VERSION_CODE=754", version.read_text(), flags=re.M), flags=re.M))
 replace(manifest, '<activity android:name=".secure.PrivacyActivity"', '<activity android:name=".secure.SubscriptionActivity" android:exported="false" android:theme="@style/AppTheme" />\n        <activity android:name=".secure.PrivacyActivity"')
 # Expose subscription management in the existing navigation without removing native tabs.
 s = main.read_text()
@@ -81,3 +81,30 @@ replace(qr, '    private fun handleScanSuccess(rawValue: String) {', '''    var 
             _uiState.update { it.copy(result = QRScanResult.QRSData(rawValue.toByteArray(Charsets.UTF_8))) }
             return
         }''')
+
+# v0.4: replace crowded Dashboard with a focused connection home, keep advanced view available.
+shutil.copy2(overlay / "SecureHome.kt", dest / "SecureHome.kt")
+replace(strings, '<string name="title_dashboard">Dashboard</string>', '<string name="title_dashboard">Home</string>')
+replace(strings, '<string name="title_groups">Groups</string>', '<string name="title_groups">Proxies</string>')
+s = main.read_text()
+# The manager is now accessible from Home, not as a fifth cramped bottom tab.
+s, n = re.subn(r'(?m)^\s*NavigationBarItem\(\n\s*icon = \{ Text\("◈", fontWeight = FontWeight.Bold\) \},\n\s*label = \{ Text\("Subscriptions"\) \},\n\s*selected = false,\n\s*onClick = \{ startActivity\(Intent\(this@MainActivity, io\.nekohasekai\.sfa\.secure\.SubscriptionActivity::class\.java\)\) \},\n\s*\)\n', '\n', s)
+assert n == 1, "subscription nav anchor"
+s, n = re.subn(r'(?m)^\s*NavigationRailItem\(\n\s*icon = \{ Text\("◈", fontWeight = FontWeight.Bold\) \},\n\s*label = \{ Text\("Subscriptions"\) \},\n\s*selected = false,\n\s*onClick = \{ startActivity\(Intent\(this@MainActivity, io\.nekohasekai\.sfa\.secure\.SubscriptionActivity::class\.java\)\) \},\n\s*\)\n', '\n', s)
+assert n == 1, "subscription rail anchor"
+main.write_text(s)
+replace(main, 'val showStatusBar = isRemote || serviceRunning || currentServiceStatus == Status.Stopping', 'val secureHomeRoute = !isRemote && currentRootRoute == Screen.Dashboard.route && !isSubScreen\n                    val showStatusBar = !secureHomeRoute && (isRemote || serviceRunning || currentServiceStatus == Status.Stopping)')
+replace(main, 'val showStartFab = !isRemote && !serviceRunning', 'val showStartFab = !secureHomeRoute && !isRemote && !serviceRunning')
+replace(main, 'visible = !isRemote &&\n                                currentServiceStatus == Status.Stopped', 'visible = !secureHomeRoute && !isRemote &&\n                                currentServiceStatus == Status.Stopped')
+dash = base / "compose/screen/dashboard/DashboardScreen.kt"
+replace(dash, '    val remoteServers by rememberRemoteServers()', '''    var showAdvanced by remember { mutableStateOf(false) }
+    if (!isRemote && !showAdvanced) {
+        io.nekohasekai.sfa.secure.SecureHome(serviceStatus, viewModel, onAdvanced = { showAdvanced = true })
+        return
+    }
+    val remoteServers by rememberRemoteServers()''')
+replace(dash, 'title = { Text(stringResource(R.string.title_dashboard)) },', 'title = { Text(if (isRemote) "Remote dashboard" else "Advanced dashboard") },\n            navigationIcon = { if (!isRemote) androidx.compose.material3.TextButton(onClick = { showAdvanced = false }) { Text("Home") } },')
+replace(dash, '    val sheetState = rememberModalBottomSheetState()', '''    if (!isRemote) androidx.activity.compose.BackHandler { showAdvanced = false }
+    val sheetState = rememberModalBottomSheetState()''')
+dashboard_vm = base / "compose/screen/dashboard/DashboardViewModel.kt"
+replace(dashboard_vm, '    private fun loadProfiles() {', '    fun reloadSecureProfiles() = loadProfiles()\n\n    private fun loadProfiles() {')

@@ -1,0 +1,343 @@
+package io.nekohasekai.sfa.secure
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.sfa.compose.model.GroupItem
+import io.nekohasekai.sfa.compose.screen.dashboard.DashboardViewModel
+import io.nekohasekai.sfa.compose.screen.dashboard.groups.GroupsViewModel
+import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
+import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
+import io.nekohasekai.sfa.constant.Status
+import io.nekohasekai.sfa.database.ProfileManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+import android.util.AtomicFile
+
+private data class ProxyRow(val tag:String,val protocol:String,val delay:Int=0)
+private data class LocalProxies(val group:String="",val selected:String="",val rows:List<ProxyRow> = emptyList())
+
+private fun displayTag(tag:String):String = when(tag) {
+    "Auto • Best server" -> "Lowest"
+    "Balance • Round robin" -> "Balance"
+    else -> tag
+}
+
+private fun protocol(o:JSONObject):String {
+    val type=o.optString("type").uppercase()
+    val transport=o.optJSONObject("transport")?.optString("type")?.uppercase().orEmpty()
+    val tls=o.optJSONObject("tls")
+    val sec=if(tls?.optJSONObject("reality")?.optBoolean("enabled")==true) "REALITY" else if(tls?.optBoolean("enabled")==true) "TLS" else ""
+    return listOf(type,transport,sec).filter{it.isNotBlank()}.joinToString(" · ")
+}
+
+private suspend fun localProxies(id:Long, upgrade:Boolean):LocalProxies=withContext(Dispatchers.IO) {
+    if(id<0) return@withContext LocalProxies()
+    val p=ProfileManager.get(id) ?: return@withContext LocalProxies()
+    val file=File(p.typed.path)
+    if(!file.isFile) return@withContext LocalProxies()
+    val config=JSONObject(file.readText())
+    val arr=config.optJSONArray("outbounds") ?: return@withContext LocalProxies()
+    val all=(0 until arr.length()).mapNotNull{arr.optJSONObject(it)}
+    val byTag=all.associateBy{it.optString("tag")}
+    val selector=byTag["Select server"]?.takeIf{it.optString("type")=="selector"} ?: all.firstOrNull{it.optString("type")=="selector"} ?: return@withContext LocalProxies()
+    val lowest=byTag["Auto • Best server"]
+    if(upgrade && selector.optString("tag")=="Select server" && lowest?.optString("type")=="urltest" && !byTag.containsKey("Balance • Round robin")) {
+        val members=lowest.optJSONArray("outbounds")
+        if(members!=null && members.length()>0) {
+            val balance=JSONObject(lowest.toString()).put("tag","Balance • Round robin").put("strategy","round-robin")
+            arr.put(balance)
+            val old=selector.getJSONArray("outbounds")
+            val updated=JSONArray().put(old.getString(0)).put("Balance • Round robin")
+            for(i in 1 until old.length()) updated.put(old.getString(i))
+            selector.put("outbounds",updated)
+            val text=config.toString(2)
+            Libbox.checkConfig(text)
+            val atomic=AtomicFile(file);val stream=atomic.startWrite()
+            try {stream.write(text.toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)} catch(e:Exception){atomic.failWrite(stream);throw e}
+        }
+    }
+    val finalMap=(0 until arr.length()).mapNotNull{arr.optJSONObject(it)}.associateBy{it.optString("tag")}
+    val members=selector.optJSONArray("outbounds") ?: return@withContext LocalProxies()
+    val rows=(0 until members.length()).map{ i ->
+        val tag=members.getString(i)
+        ProxyRow(tag,when(tag) {
+            "Auto • Best server" -> "Lowest latency · automatic"
+            "Balance • Round robin" -> "Healthy servers · round robin"
+            else -> finalMap[tag]?.let(::protocol).orEmpty()
+        })
+    }
+    LocalProxies(selector.optString("tag"),selector.optString("default").ifBlank{rows.firstOrNull()?.tag.orEmpty()},rows)
+}
+
+private suspend fun selectOffline(id:Long,group:String,tag:String)=withContext(Dispatchers.IO) {
+    val p=ProfileManager.get(id) ?: error("No profile")
+    val file=File(p.typed.path); val j=JSONObject(file.readText());val a=j.getJSONArray("outbounds")
+    val o=(0 until a.length()).map{a.getJSONObject(it)}.first{it.optString("tag")==group&&it.optString("type")=="selector"}
+    val members=o.getJSONArray("outbounds")
+    require((0 until members.length()).any{members.getString(it)==tag})
+    o.put("default",tag)
+    val raw=j.toString(2); Libbox.checkConfig(raw)
+    val atomic=AtomicFile(file); val stream=atomic.startWrite()
+    try {stream.write(raw.toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}catch(e:Exception){atomic.failWrite(stream);throw e}
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) {
+    val ctx=LocalContext.current
+    val scope=rememberCoroutineScope()
+    val ui by dashboard.uiState.collectAsState()
+    val groupsVm:GroupsViewModel=viewModel(key="secureHomeGroups",factory=object:ViewModelProvider.Factory {
+        override fun <T:ViewModel> create(modelClass:Class<T>):T {
+            @Suppress("UNCHECKED_CAST")
+            return GroupsViewModel(dashboard.commandClient) as T
+        }
+    })
+    val groupUi by groupsVm.uiState.collectAsState()
+    val running=status==Status.Started
+    val transition=status==Status.Starting||status==Status.Stopping
+    val store=remember(ctx){SubscriptionStore(ctx)}
+    var subs by remember{mutableStateOf(store.list())}
+    var local by remember{mutableStateOf(LocalProxies())}
+    var showProfiles by remember{mutableStateOf(false)}
+    var showAdd by remember{mutableStateOf(false)}
+    var showProxies by remember{mutableStateOf(false)}
+    var raw by remember{mutableStateOf("")}
+    var busy by remember{mutableStateOf(false)}
+    var message by remember{mutableStateOf("")}
+    var revision by remember{mutableIntStateOf(0)}
+    var sort by remember{mutableStateOf(false)}
+    val liveGroup=if(running) groupUi.groups.firstOrNull{it.tag==local.group&&it.selectable}
+        ?: groupUi.groups.firstOrNull{it.selectable} else null
+    val chosen=liveGroup?.selected ?: local.selected
+    val autoGroup=groupUi.groups.firstOrNull{it.tag==chosen}
+    val actual=if(chosen=="Balance • Round robin") "" else autoGroup?.selected ?: chosen
+    val actualDelay=if(running && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
+    val selectedSub=subs.firstOrNull{it.profileId==ui.selectedProfileId}
+    LaunchedEffect(status) { groupsVm.updateServiceStatus(status) }
+    LaunchedEffect(ui.selectedProfileId,status,revision) {
+        subs=store.list()
+        local=runCatching{localProxies(ui.selectedProfileId,status==Status.Stopped)}.getOrDefault(LocalProxies())
+    }
+    // Returning from subscription management must reload selection and metadata.
+    val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { dashboard.reloadSecureProfiles(); subs=store.list(); revision++ }
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    fun task(block:suspend ()->Unit) {
+        if(busy)return
+        busy=true;message=""
+        scope.launch {
+            try {block(); revision++}
+            catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){message="Unable to complete the action. Existing settings have been retained where possible."}
+            finally{busy=false}
+        }
+    }
+    fun manager() { ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java)) }
+    fun pick(tag:String) {
+        if(running) {
+            val g=liveGroup ?: return
+            groupsVm.selectGroupItem(g.tag,tag)
+        } else if(!transition) task{ selectOffline(ui.selectedProfileId,local.group,tag) }
+    }
+    OverrideTopBar {
+        TopAppBar(title={
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primary),contentAlignment=Alignment.Center){Text("S",color=MaterialTheme.colorScheme.onPrimary,fontWeight=FontWeight.Bold)}
+                Column {Text("SecureTunnel",fontWeight=FontWeight.Bold);Text("PRIVATE NETWORK",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)}
+            }
+        },actions={IconButton(onClick={raw="";showAdd=true}){Icon(Icons.Default.Add,"Add subscription")}})
+    }
+    val padding=LocalScaffoldPadding.current
+    val accent=MaterialTheme.colorScheme.primary
+    val tone=if(running) accent else MaterialTheme.colorScheme.onSurfaceVariant
+    val anim=rememberInfiniteTransition(label="connection glow")
+    val pulse by anim.animateFloat(initialValue=0.8f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1900),RepeatMode.Reverse),label="pulse")
+    LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+        item {
+            ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
+                Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+                    FilledTonalButton(onClick={
+                        val s=selectedSub
+                        if(s!=null && s.url.isNotEmpty()) task {store.refresh(s.id);message="Subscription refreshed"} else manager()
+                    },enabled=!busy,contentPadding=PaddingValues(horizontal=12.dp,vertical=10.dp)){Text("↻",style=MaterialTheme.typography.titleLarge)}
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f).clickable{showProfiles=true}) {
+                        Text("SUBSCRIPTION",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)
+                        Text(ui.selectedProfileName?:"Choose or add a profile",fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(selectedSub?.let{"${it.count} servers · ${it.skipped} skipped"}?:if(ui.selectedProfileId>=0)"Local profile" else "No subscription",style=MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick={showProfiles=true}){Text("⌄")}
+                }
+                if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+        item {
+            Box(Modifier.fillMaxWidth().height(270.dp),contentAlignment=Alignment.Center) {
+                val ring=accent.copy(alpha=if(running) .20f else .08f)
+                Canvas(Modifier.fillMaxSize()) {
+                    val r=size.minDimension/2
+                    drawCircle(ring,r*.94f*pulse,style=Stroke(1.dp.toPx()))
+                    drawCircle(ring,r*.79f,style=Stroke(1.dp.toPx()))
+                    for(i in 0..11) {
+                        val angle=i*Math.PI/6
+                        val dist=r*.88f*pulse
+                        drawCircle(ring,3.dp.toPx(),Offset(center.x+(kotlin.math.cos(angle)*dist).toFloat(),center.y+(kotlin.math.sin(angle)*dist).toFloat()))
+                    }
+                }
+                Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                    Surface(onClick={
+                        if(ui.selectedProfileId<0){raw="";showAdd=true}
+                        else if(!transition&&!busy) dashboard.toggleService()
+                    },enabled=!transition&&!busy,modifier=Modifier.size(154.dp).border(2.dp,tone.copy(alpha=.65f),CircleShape),shape=CircleShape,color=if(running) accent else MaterialTheme.colorScheme.surfaceContainerHigh,shadowElevation=12.dp) {
+                        Box(contentAlignment=Alignment.Center) {
+                            if(transition) CircularProgressIndicator(Modifier.size(56.dp))
+                            else Icon(if(running) Icons.Default.Stop else Icons.Default.PlayArrow,if(running)"Disconnect" else "Connect",Modifier.size(65.dp),tint=if(running)MaterialTheme.colorScheme.onPrimary else accent)
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    AnimatedContent(targetState=status,label="VPN status") { st ->
+                        Text(when(st){Status.Started->"Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->"Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                    }
+                    Text(if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            ElevatedCard(onClick={showProxies=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){Text("⇄",style=MaterialTheme.typography.headlineMedium,color=MaterialTheme.colorScheme.onPrimaryContainer)}
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("PROXIES",style=MaterialTheme.typography.labelSmall,color=accent)
+                        Text(displayTag(chosen).ifBlank{"Choose server"},fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(if(chosen=="Balance • Round robin")"Round-robin over tested servers" else if(actual!=chosen && actual.isNotBlank())displayTag(actual) else "Lowest · Balance · Manual",style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    }
+                    Text("›",style=MaterialTheme.typography.headlineMedium)
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↑ Upload",style=MaterialTheme.typography.labelMedium);Text(ui.uplink,fontWeight=FontWeight.Bold);Text(ui.uplinkTotal,style=MaterialTheme.typography.bodySmall)}}
+                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↓ Download",style=MaterialTheme.typography.labelMedium);Text(ui.downlink,fontWeight=FontWeight.Bold);Text(ui.downlinkTotal,style=MaterialTheme.typography.bodySmall)}}
+            }
+        }
+        item {
+            if(message.isNotBlank()) Text(message,color=accent,style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(onClick=::manager){Text("Subscriptions")}
+                TextButton(onClick={ctx.startActivity(Intent(ctx,PrivacyActivity::class.java))}){Text("Privacy")}
+                TextButton(onClick=onAdvanced){Text("Advanced")}
+            }
+        }
+    }
+    if(showProfiles) ModalBottomSheet(onDismissRequest={showProfiles=false}) {
+        Column(Modifier.padding(horizontal=18.dp,vertical=8.dp)) {
+            Text("Subscriptions",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+            LazyColumn(Modifier.heightIn(max=360.dp)) {
+                items(ui.profiles,key={it.id}) { p ->
+                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={RadioButton(selected=p.id==ui.selectedProfileId,onClick={dashboard.selectProfile(p.id);showProfiles=false})},modifier=Modifier.clickable{dashboard.selectProfile(p.id);showProfiles=false})
+                }
+            }
+            Button(onClick={showProfiles=false;raw="";showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add subscription")}
+            TextButton(onClick={showProfiles=false;manager()}){Text("Manage subscriptions")}
+        }
+    }
+    if(showAdd) AlertDialog(onDismissRequest={showAdd=false;raw=""},title={Text("Add subscription")},text={
+        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Paste a subscription link. The provider name is detected automatically when available.")
+            OutlinedTextField(raw,{raw=it},label={Text("HTTPS subscription link")},modifier=Modifier.fillMaxWidth(),maxLines=4)
+            Row {
+                TextButton(onClick={val clip=ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;raw=clip.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()}){Text("Paste")}
+                TextButton(onClick={showAdd=false;raw="";manager()}){Text("QR / file")}
+            }
+        }
+    },confirmButton={Button(enabled=raw.isNotBlank()&&!busy,onClick={
+        val input=raw;raw="";showAdd=false
+        task{val p=store.add("",input);dashboard.selectProfile(p.profileId);message="Imported ${p.count} servers · ${p.skipped} skipped"}
+    }){Text("Import")}},dismissButton={TextButton(onClick={showAdd=false;raw=""}){Text("Cancel")}})
+    if(showProxies) ModalBottomSheet(onDismissRequest={showProxies=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+        val rows=if(running&&liveGroup!=null) liveGroup.items.map{ item ->
+            val meta=local.rows.firstOrNull{it.tag==item.tag}
+            ProxyRow(item.tag,meta?.protocol?:item.displayType,item.urlTestDelay)
+        } else local.rows
+        val modes=rows.filter{it.tag in listOf("Auto • Best server","Balance • Round robin")}
+        val servers=rows.filterNot{it in modes}.let{ if(sort)it.sortedBy{r->if(r.delay>0)r.delay else Int.MAX_VALUE} else it }
+        Column(Modifier.fillMaxHeight(.90f).padding(horizontal=16.dp)) {
+            Text("Proxies",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
+            Text("${servers.size} servers · ${servers.count{it.delay>0}} measured",style=MaterialTheme.typography.bodySmall)
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Button(onClick={if(liveGroup!=null)groupsVm.urlTestGroup(liveGroup.tag)},enabled=running&&liveGroup!=null,modifier=Modifier.weight(1f)){Text("Test all")}
+                OutlinedButton(onClick={sort=!sort},modifier=Modifier.weight(1f)){Text(if(sort)"Original order" else "Sort by delay")}
+            }
+            if(!running) Text("Select a server now. Connect to measure real tunnel latency.",style=MaterialTheme.typography.bodySmall)
+            if(running&&groupUi.testingGroups.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                items(modes+servers,key={it.tag}){r->
+                    val active=chosen==r.tag
+                    Card(onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null),colors=CardDefaults.cardColors(containerColor=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)){
+                        Row(Modifier.fillMaxWidth().padding(13.dp),verticalAlignment=Alignment.CenterVertically){
+                            RadioButton(selected=active,onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null))
+                            Column(Modifier.weight(1f)){
+                                Text(displayTag(r.tag),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(r.protocol,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                            if(running) {
+                                Column(horizontalAlignment=Alignment.End){
+                                    Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
+                                    TextButton(onClick={groupsVm.urlTest(r.tag)},enabled=running){Text("Test")}
+                                }
+                            }
+                        }
+                    }
+                }
+                if(rows.isEmpty()) item{Text("No selectable proxy group. Import a subscription or manage native profiles in Advanced.")}
+            }
+        }
+    }
+}

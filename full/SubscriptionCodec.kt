@@ -125,7 +125,8 @@ object SubscriptionCodec {
             config.put("tag",tag); tags.add(tag); out.put(config)
         }
         out.put(JSONObject().put("type","urltest").put("tag","Auto • Best server").put("outbounds",list(tags)).put("url","https://www.gstatic.com/generate_204").put("interval","3m").put("tolerance",50))
-        out.put(JSONObject().put("type","selector").put("tag","Select server").put("outbounds",list(listOf("Auto • Best server")+tags)).put("default","Auto • Best server").put("interrupt_exist_connections",true))
+        out.put(JSONObject().put("type","urltest").put("tag","Balance • Round robin").put("outbounds",list(tags)).put("url","https://www.gstatic.com/generate_204").put("interval","3m").put("strategy","round-robin"))
+        out.put(JSONObject().put("type","selector").put("tag","Select server").put("outbounds",list(listOf("Auto • Best server","Balance • Round robin")+tags)).put("default","Auto • Best server").put("interrupt_exist_connections",true))
         val tun=JSONObject().put("type","tun").put("tag","tun-in").put("address",list(listOf("172.19.0.1/30","fdfe:dcba:9876::1/126"))).put("auto_route",true).put("strict_route",true).put("stack","mixed")
         val dns=JSONObject().put("servers",JSONArray().put(JSONObject().put("type","local").put("tag","bootstrap")).put(JSONObject().put("type","https").put("tag","remote").put("server","1.1.1.1").put("detour","Select server"))).put("final","remote")
         val route=JSONObject().put("auto_detect_interface",true).put("default_domain_resolver","bootstrap").put("rules",JSONArray().put(JSONObject().put("action","sniff")).put(JSONObject().put("protocol","dns").put("action","hijack-dns"))).put("final","Select server")

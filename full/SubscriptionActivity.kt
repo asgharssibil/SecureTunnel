@@ -75,7 +75,7 @@ class SubscriptionActivity:ComponentActivity(){
         Scaffold(topBar={TopAppBar(title={Text("Subscriptions")},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 item{
-                    Text("SECURETUNNEL  /  v0.3.0",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+                    Text("SECURETUNNEL  /  v0.4.0",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                     Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                     Text("${data.size} subscriptions · ${data.sumOf{it.count}} imported servers")
                     AnimatedVisibility(busy){LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))}
@@ -85,7 +85,7 @@ class SubscriptionActivity:ComponentActivity(){
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             Text("Add subscription",style=MaterialTheme.typography.titleLarge)
-                            OutlinedTextField(name,{name=it},label={Text("Name (optional)")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy)
+                            OutlinedTextField(name,{name=it},label={Text("Name (optional, detected automatically)")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy)
                             OutlinedTextField(input,{input=it},label={Text("HTTPS URL / config / Base64 / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 OutlinedButton(enabled=!busy,onClick={
@@ -116,7 +116,7 @@ class SubscriptionActivity:ComponentActivity(){
                             Text(s.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                             Text("${s.count} servers · ${s.skipped} skipped")
                             Text("Updated "+DateFormat.getDateTimeInstance().format(Date(s.updated)),style=MaterialTheme.typography.bodySmall)
-                            Text(if(s.generated)"Auto best server + manual selection • URL latency testing in connected Dashboard / Groups" else "Native sing-box JSON • original routing preserved",style=MaterialTheme.typography.bodySmall)
+                            Text(if(s.generated)"Lowest latency + Balance + manual selection • Test servers in Home / Proxies" else "Native sing-box JSON • original routing preserved",style=MaterialTheme.typography.bodySmall)
                             if(s.url.isNotEmpty()) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                                 Text("Daily auto-update");Switch(s.auto,{value->runTask{store.setAuto(s.id,value)}},enabled=!busy)
                             }
