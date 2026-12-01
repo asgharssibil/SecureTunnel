@@ -127,3 +127,22 @@ replace(main, 'Theme(dynamicColor = false) {\n                    App()', 'Theme
 
 # Sign the assembled variant externally, but never publish a debuggable application.
 replace(gradle, '        debug {\n            if (getProps("KEYSTORE_PASS")', '        debug {\n            isDebuggable = false\n            if (getProps("KEYSTORE_PASS")')
+
+# v0.6: direct Home shortcut to manual per-app VPN routing.
+shutil.copy2(overlay / "SplitTunnelingScreen.kt", dest / "SplitTunnelingScreen.kt")
+nav = base / "compose/navigation/Navigation.kt"
+replace(nav, '        composable(\n            route = "settings/profile_override",', '''        composable(
+            route = "settings/split_tunneling",
+            enterTransition = slideInFromRight,
+            exitTransition = slideOutToLeft,
+            popEnterTransition = slideInFromLeft,
+            popExitTransition = slideOutToRight,
+        ) {
+            io.nekohasekai.sfa.secure.SplitTunnelingScreen(
+                onBack = { navController.navigateUp() },
+                serviceStatus = serviceStatus,
+            )
+        }
+
+        composable(
+            route = "settings/profile_override",''')

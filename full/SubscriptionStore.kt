@@ -45,7 +45,7 @@ class SubscriptionStore(private val context:Context) {
             val c=url.openConnection() as HttpURLConnection
             try {
                 c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false;c.useCaches=false
-                c.setRequestProperty("User-Agent","SecureTunnel/0.4.0 sing-box")
+                c.setRequestProperty("User-Agent","SecureTunnel/0.6.0 sing-box")
                 val code=c.responseCode
                 if(code in 300..399) { url=URL(url,c.getHeaderField("Location") ?: error("Missing redirect")); return@repeat }
                 require(code in 200..299){"Subscription server returned HTTP $code"}

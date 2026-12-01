@@ -1,0 +1,191 @@
+package io.nekohasekai.sfa.secure
+
+import android.Manifest
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.sfa.compose.topbar.LocalScaffoldPadding
+import io.nekohasekai.sfa.compose.topbar.OverrideTopBar
+import io.nekohasekai.sfa.constant.Status
+import io.nekohasekai.sfa.database.Settings
+import io.nekohasekai.sfa.vendor.PackageQueryManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private data class RoutingApp(val name:String,val pkg:String,val uid:Int,val system:Boolean)
+private data class RoutingDraft(val enabled:Boolean,val mode:Int,val packages:Set<String>,val managed:Boolean)
+
+private fun currentRouting()=RoutingDraft(
+    Settings.perAppProxyEnabled,
+    Settings.getEffectivePerAppProxyMode().let{if(it==Settings.PER_APP_PROXY_INCLUDE)it else Settings.PER_APP_PROXY_EXCLUDE},
+    Settings.getEffectivePerAppProxyList().toSet(),
+    Settings.perAppProxyManagedMode,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
+    val context=LocalContext.current
+    val pm=context.packageManager
+    val scope=rememberCoroutineScope()
+    var original by remember{mutableStateOf(currentRouting())}
+    var enabled by remember{mutableStateOf(original.enabled)}
+    var mode by remember{mutableIntStateOf(original.mode)}
+    var selected by remember{mutableStateOf(original.packages-context.packageName)}
+    var apps by remember{mutableStateOf<List<RoutingApp>>(emptyList())}
+    var query by remember{mutableStateOf("")}
+    var showSystem by remember{mutableStateOf(false)}
+    var loading by remember{mutableStateOf(true)}
+    var failed by remember{mutableStateOf(false)}
+    var reload by remember{mutableIntStateOf(0)}
+    var saving by remember{mutableStateOf(false)}
+    var message by remember{mutableStateOf("")}
+    var confirmExit by remember{mutableStateOf(false)}
+    var confirmInclude by remember{mutableStateOf(false)}
+    val include=mode==Settings.PER_APP_PROXY_INCLUDE
+    val transition=serviceStatus==Status.Starting||serviceStatus==Status.Stopping
+    val changed=original.enabled!=enabled||original.mode!=mode||(original.packages-context.packageName)!=selected||(enabled&&original.managed)
+    val canSave=changed&&!saving&&!transition&&(!enabled||!loading&&!failed)&&(!enabled||!include||selected.any{p->apps.any{it.pkg==p}})
+    LaunchedEffect(reload){
+        loading=true;failed=false
+        try {
+            apps=withContext(Dispatchers.IO){
+                PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS).mapNotNull{p->
+                    val ai=p.applicationInfo?:return@mapNotNull null
+                    if(!ai.enabled||p.packageName==context.packageName||p.requestedPermissions?.contains(Manifest.permission.INTERNET)!=true)return@mapNotNull null
+                    RoutingApp(runCatching{pm.getApplicationLabel(ai).toString()}.getOrDefault(p.packageName),p.packageName,ai.uid,(ai.flags and ApplicationInfo.FLAG_SYSTEM)!=0)
+                }.distinctBy{it.pkg}.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.name})
+            }
+        } catch(e:CancellationException){throw e}
+        catch(e:Exception){failed=true}
+        finally{loading=false}
+    }
+    val visible=remember(apps,showSystem,query,selected){
+        apps.filter{(showSystem||!it.system||it.pkg in selected)&&(query.isBlank()||it.name.contains(query,true)||it.pkg.contains(query,true))}
+            .sortedWith(compareByDescending<RoutingApp>{it.pkg in selected}.thenBy(String.CASE_INSENSITIVE_ORDER){it.name})
+    }
+    fun leave(){
+        if(saving)return
+        if(changed)confirmExit=true else onBack()
+    }
+    fun applyChanges(){
+        if(!canSave)return
+        saving=true;message=""
+        val draft=RoutingDraft(enabled,mode,selected-context.packageName,false)
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO){
+                    // Write the same native override settings used by the VPN service.
+                    Settings.perAppProxyMode=draft.mode
+                    Settings.perAppProxyList=draft.packages
+                    if(draft.enabled)Settings.perAppProxyManagedMode=false
+                    Settings.perAppProxyEnabled=draft.enabled
+                }
+                original=currentRouting()
+                if(serviceStatus==Status.Started){
+                    try{
+                        withContext(Dispatchers.IO){Libbox.newStandaloneCommandClient().serviceReload()}
+                        onBack()
+                    }catch(e:CancellationException){throw e}
+                    catch(e:Exception){message="Settings saved. Disconnect and reconnect the VPN to apply them."}
+                }else onBack()
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){message="Could not save routing settings. Reopen this screen and retry."}
+            finally{saving=false}
+        }
+    }
+    BackHandler { leave() }
+    OverrideTopBar {
+        TopAppBar(title={Text("Split Tunneling",maxLines=1,overflow=TextOverflow.Ellipsis)},navigationIcon={IconButton(onClick=::leave,enabled=!saving){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Back")}})
+    }
+    Column(Modifier.fillMaxSize().padding(LocalScaffoldPadding.current).padding(horizontal=16.dp)) {
+        ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(20.dp)){
+            Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text("Split Tunneling",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleMedium)
+                    Text(if(enabled)"Custom app routing" else "Off · all apps use VPN",style=MaterialTheme.typography.bodySmall)
+                }
+                Switch(checked=enabled,onCheckedChange={enabled=it},enabled=!saving)
+            }
+        }
+        AnimatedVisibility(enabled){
+            Column(Modifier.fillMaxWidth().padding(top=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                Card(onClick={mode=Settings.PER_APP_PROXY_EXCLUDE},enabled=!saving,colors=CardDefaults.cardColors(containerColor=if(!include)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)){
+                    Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=!include,onClick={mode=Settings.PER_APP_PROXY_EXCLUDE},enabled=!saving)
+                        Column(Modifier.weight(1f)){Text("Bypass VPN",fontWeight=FontWeight.SemiBold);Text("Selected apps use direct internet",style=MaterialTheme.typography.bodySmall)}
+                    }
+                }
+                Card(onClick={mode=Settings.PER_APP_PROXY_INCLUDE},enabled=!saving,colors=CardDefaults.cardColors(containerColor=if(include)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)){
+                    Row(Modifier.fillMaxWidth().padding(8.dp),verticalAlignment=Alignment.CenterVertically){
+                        RadioButton(selected=include,onClick={mode=Settings.PER_APP_PROXY_INCLUDE},enabled=!saving)
+                        Column(Modifier.weight(1f)){Text("VPN only for selected apps",fontWeight=FontWeight.SemiBold);Text("Other apps use direct internet",style=MaterialTheme.typography.bodySmall)}
+                    }
+                }
+                if(original.managed)Text("Apply replaces automatic app selection with your manual list.",style=MaterialTheme.typography.bodySmall)
+                OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),placeholder={Text("Search apps")},leadingIcon={Icon(Icons.Default.Search,"Search")},singleLine=true,enabled=!saving)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("${selected.size} selected",fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                    TextButton(onClick={showSystem=!showSystem},enabled=!saving){Text(if(showSystem)"Hide system" else "Show system")}
+                    TextButton(onClick={selected=emptySet()},enabled=!saving&&selected.isNotEmpty()){Text("Clear")}
+                }
+            }
+        }
+        if(enabled){
+            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+            if(failed)Row(verticalAlignment=Alignment.CenterVertically){Text("Cannot load apps",Modifier.weight(1f));TextButton(onClick={reload++}){Text("Retry")}}
+            LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                items(visible,key={it.pkg}){app->
+                    val checked=app.pkg in selected
+                    val sameUid=apps.filter{it.uid==app.uid}.map{it.pkg}.toSet()
+                    fun toggle(){selected=if(checked)selected-sameUid else selected+sameUid}
+                    val icon by produceState<Bitmap?>(null,app.pkg){
+                        value=withContext(Dispatchers.IO){runCatching{pm.getApplicationIcon(app.pkg).toBitmap(72,72)}.getOrNull()}
+                    }
+                    Surface(color=if(checked)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,shape=RoundedCornerShape(14.dp),modifier=Modifier.fillMaxWidth().clickable(enabled=!saving,onClick=::toggle)){
+                        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
+                            val bitmap=icon
+                            if(bitmap!=null)Image(bitmap.asImageBitmap(),null,Modifier.size(36.dp))else Box(Modifier.size(36.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)){Text(app.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium);Text(app.pkg,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)}
+                            Checkbox(checked=checked,onCheckedChange={toggle()},enabled=!saving)
+                        }
+                    }
+                }
+                if(!loading&&!failed&&visible.isEmpty())item{Text("No matching apps",Modifier.padding(12.dp))}
+            }
+        }else Spacer(Modifier.weight(1f))
+        if(enabled&&include&&selected.none{p->apps.any{it.pkg==p}}&&!loading&&!failed)Text("Select at least one app before applying this mode.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
+        Text("Android's Block connections without VPN can block direct apps. SecureTunnel itself stays in the VPN.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+        Button(onClick={if(enabled&&include)confirmInclude=true else applyChanges()},enabled=canSave,modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)){
+            if(saving)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Apply")
+        }
+    }
+    if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Discard changes?")},text={Text("Your unsaved routing choices will not be applied.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Discard")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Keep editing")}})
+    if(confirmInclude)AlertDialog(onDismissRequest={confirmInclude=false},title={Text("Only selected apps use VPN?")},text={Text("All other apps may connect directly using your real IP address.")},confirmButton={TextButton(onClick={confirmInclude=false;applyChanges()}){Text("Apply")}},dismissButton={TextButton(onClick={confirmInclude=false}){Text("Cancel")}})
+}

@@ -262,6 +262,24 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
             }
         }
         item {
+            val splitEnabled=io.nekohasekai.sfa.database.Settings.perAppProxyEnabled
+            val splitMode=io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyMode()
+            val splitCount=io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyList().size
+            ElevatedCard(onClick={scope.launch{
+                io.nekohasekai.sfa.compose.base.GlobalEventBus.emit(io.nekohasekai.sfa.compose.base.UiEvent.Navigate("settings/split_tunneling"))
+            }},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){Text("⇆",style=MaterialTheme.typography.headlineMedium,color=MaterialTheme.colorScheme.onPrimaryContainer)}
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Split Tunneling",fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
+                        Text(if(!splitEnabled)"All apps use VPN" else if(splitMode==io.nekohasekai.sfa.database.Settings.PER_APP_PROXY_INCLUDE)"$splitCount selected · VPN only" else "$splitCount selected · bypass VPN",style=MaterialTheme.typography.bodySmall)
+                    }
+                    Text("›",style=MaterialTheme.typography.headlineMedium)
+                }
+            }
+        }
+        item {
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↑ Upload",style=MaterialTheme.typography.labelMedium);Text(ui.uplink,fontWeight=FontWeight.Bold);Text(ui.uplinkTotal,style=MaterialTheme.typography.bodySmall)}}
                 OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↓ Download",style=MaterialTheme.typography.labelMedium);Text(ui.downlink,fontWeight=FontWeight.Bold);Text(ui.downlinkTotal,style=MaterialTheme.typography.bodySmall)}}
