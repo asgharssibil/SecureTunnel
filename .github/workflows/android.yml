@@ -63,7 +63,10 @@ jobs:
           SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$SIGNER" verify --verbose dist/SecureTunnel-v0.3.0-arm64.apk
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
-          "$AAPT" dump badging dist/SecureTunnel-v0.3.0-arm64.apk | grep -E "package: name=\x27com\.securetunnel\.vpn\x27.*versionName=\x270\.3\.0\x27"
+          "$AAPT" dump badging dist/SecureTunnel-v0.3.0-arm64.apk > dist/apk-badging.txt
+          grep -F "package: name='com.securetunnel.vpn'" dist/apk-badging.txt
+          grep -F "versionName='0.3.0'" dist/apk-badging.txt
+          rm dist/apk-badging.txt
           (cd dist && sha256sum SecureTunnel-v0.3.0-arm64.apk > SecureTunnel-v0.3.0-arm64.apk.sha256)
       - name: Archive corresponding source and build overlay
         run: |
