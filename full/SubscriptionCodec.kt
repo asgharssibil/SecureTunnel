@@ -84,8 +84,8 @@ object SubscriptionCodec {
             }
             else -> error("Unsupported scheme")
         }
-        val security=q("security").ifBlank{if(scheme=="vless")"none" else "tls"}
-        tls(o,security,q("sni").ifBlank{host},q("fp"),q("pbk"),q("sid"),q("alpn"))
+        val security=if(scheme in listOf("hy2","hysteria2")) "tls" else q("security").ifBlank{if(scheme=="vless")"none" else "tls"}
+        tls(o,security,q("sni").ifBlank{q("peer").ifBlank{host}},q("fp"),q("pbk"),q("sid"),q("alpn"))
         if(scheme !in listOf("hy2","hysteria2")) transport(o,q("type"),q("path"),q("host"),q("serviceName"),q("headerType"))
         return (u.fragment ?: scheme.uppercase()) to o
     }
@@ -96,7 +96,10 @@ object SubscriptionCodec {
         if(s.startsWith("{") || s.startsWith("[")) {
             val j=JSONTokener(s).nextValue()
             if(j is JSONObject) {
-                val a=j.optJSONArray("outbounds") ?: error("No outbounds")
+                val a=j.optJSONArray("outbounds") ?: run {
+                    require(j.optString("type") in listOf("vless","vmess","trojan","shadowsocks","hysteria2"))
+                    return generate(listOf(j.optString("tag","Server") to j),0)
+                }
                 val count=(0 until a.length()).count{a.optJSONObject(it)?.optString("type") !in listOf("selector","urltest","direct","block","dns","") }
                 require(count>0)
                 return Result(j.toString(),count,0,false)

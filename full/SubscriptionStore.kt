@@ -67,11 +67,15 @@ class SubscriptionStore(private val context:Context) {
     suspend fun refresh(id:String):Subscription=withContext(Dispatchers.IO){mutex.withLock{
         val items=list(); val old=items.first{it.id==id}; require(old.url.isNotEmpty())
         val result=SubscriptionCodec.parseBody(fetch(old.url)); Libbox.checkConfig(result.config)
+        // A truncated or partly unsupported refresh must not silently remove working servers.
+        require(result.skipped == 0 || result.skipped <= old.skipped && result.count >= old.count) { "Partial refresh rejected" }
         val profile=ProfileManager.get(old.profileId) ?: error("Profile deleted; import subscription again")
         val f=AtomicFile(File(profile.typed.path)); val stream=f.startWrite()
         try {stream.write(result.config.toByteArray(Charsets.UTF_8));f.finishWrite(stream)} catch(e:Exception){f.failWrite(stream);throw e}
         val item=old.copy(count=result.count,skipped=result.skipped,updated=System.currentTimeMillis(),generated=result.generated)
-        save(items.map{if(it.id==id)item else it});item
+        save(items.map{if(it.id==id)item else it});
+        if(Settings.selectedProfile==profile.id) runCatching { Libbox.newStandaloneCommandClient().serviceReload() }
+        item
     }}
     suspend fun setAuto(id:String,enabled:Boolean)=withContext(Dispatchers.IO){mutex.withLock{save(list().map{if(it.id==id)it.copy(auto=enabled&&it.url.isNotEmpty()) else it});schedule(context)}}
     suspend fun select(id:String)=withContext(Dispatchers.IO){mutex.withLock{ val p=list().first{it.id==id};require(ProfileManager.get(p.profileId)!=null);Settings.selectedProfile=p.profileId }}

@@ -70,3 +70,14 @@ replace(qr, 'val uri = Uri.parse(value)\n            if (uri.scheme != "sing-box
             if (uri.scheme != "sing-box"''')
 for name in ("SubscriptionActivity.kt", "SubscriptionCodec.kt", "SubscriptionStore.kt"):
     shutil.copy2(overlay / name, dest / name)
+
+# QR payloads may contain credentials; keep the scanner's raw mode local to the subscription manager.
+replace(qr, '        Log.d(TAG, "Scanned: ${rawValue.take(100)}...")', '        // Never log raw QR contents.')
+replace(qr, '    private fun handleScanSuccess(rawValue: String) {', '''    var subscriptionTextMode = false
+    private fun handleScanSuccess(rawValue: String) {
+        if (subscriptionTextMode) {
+            updateCropArea(null)
+            imageAnalysis?.clearAnalyzer()
+            _uiState.update { it.copy(result = QRScanResult.QRSData(rawValue.toByteArray(Charsets.UTF_8))) }
+            return
+        }''')

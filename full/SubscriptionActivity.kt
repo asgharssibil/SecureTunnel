@@ -17,6 +17,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import io.nekohasekai.sfa.compose.screen.qrscan.QRScanViewModel
+import android.view.WindowManager
 import io.nekohasekai.sfa.compose.component.qr.QRScanSheet
 import io.nekohasekai.sfa.compose.screen.qrscan.QRScanResult
 import io.nekohasekai.sfa.compose.theme.Theme
@@ -49,6 +52,7 @@ class SubscriptionActivity:ComponentActivity(){
     }
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         store=SubscriptionStore(this);data=store.list()
         setContent { Theme(dynamicColor=false){Screen()} }
     }
@@ -57,7 +61,7 @@ class SubscriptionActivity:ComponentActivity(){
         if(busy)return
         busy=true;message=""
         lifecycleScope.launch{
-            try{block()}catch(e:Exception){message="Operation failed. Check the subscription format, connection or supported options."}
+            try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Operation failed. Check the subscription format, connection or supported options."}
             finally{busy=false;data=store.list()}
         }
     }
@@ -126,7 +130,11 @@ class SubscriptionActivity:ComponentActivity(){
                 }
             }
         }
-        if(scan)QRScanSheet(onDismiss={scan=false},onScanResult={r->
+        if(scan) {
+        val scanner: QRScanViewModel = viewModel()
+        scanner.subscriptionTextMode = true
+        DisposableEffect(scanner) { onDispose { scanner.subscriptionTextMode = false } }
+        QRScanSheet(onDismiss={scan=false},onScanResult={r->
             scan=false
             when(r){
                 is QRScanResult.RemoteProfile->{
@@ -134,9 +142,14 @@ class SubscriptionActivity:ComponentActivity(){
                     input=if(u.scheme=="sing-box")runCatching{io.nekohasekai.libbox.Libbox.parseRemoteProfileImportLink(u.toString()).url}.getOrDefault("") else u.toString()
                     message=if(input.isBlank())"Unsupported QR payload" else "QR loaded. Tap Import."
                 }
-                is QRScanResult.QRSData->{message="Use native Profiles for binary QRS imports."}
+                is QRScanResult.QRSData->{
+                    val raw=String(r.data,Charsets.UTF_8)
+                    input=if(raw.startsWith("sing-box://import-remote-profile"))runCatching{io.nekohasekai.libbox.Libbox.parseRemoteProfileImportLink(raw).url}.getOrDefault("") else raw
+                    message=if(input.isBlank())"Unsupported QR payload" else "QR loaded. Tap Import."
+                }
             }
-        })
+        },viewModel=scanner)
+        }
         pendingRemove?.let{s->AlertDialog(onDismissRequest={pendingRemove=null},title={Text("Remove subscription?")},text={Text("The imported VPN profile remains in Profiles. Only subscription tracking and refresh are removed.")},confirmButton={TextButton(onClick={pendingRemove=null;runTask{store.remove(s.id)}}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
     }
 }
