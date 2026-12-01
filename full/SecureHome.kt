@@ -3,6 +3,14 @@ package io.nekohasekai.sfa.secure
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
@@ -198,11 +206,39 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     val accent=MaterialTheme.colorScheme.primary
     val tone=if(running) accent else MaterialTheme.colorScheme.onSurfaceVariant
     val foreground by io.nekohasekai.sfa.utils.AppLifecycleObserver.isForeground.collectAsState()
-    val pulse=if(running&&foreground&&energyMode==EnergyMode.PERFORMANCE){
-        val anim=rememberInfiniteTransition(label="connection glow")
-        val value by anim.animateFloat(initialValue=0.8f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1900),RepeatMode.Reverse),label="pulse")
-        value
-    }else 1f
+    val power=remember(ctx){EnergyPolicy.power(ctx)}
+    var resumed by remember(owner){mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))}
+    var interactive by remember{mutableStateOf(power.isInteractive)}
+    var systemSaver by remember{mutableStateOf(power.isPowerSaveMode)}
+    DisposableEffect(owner,ctx,power){
+        fun refreshPower(){
+            interactive=power.isInteractive
+            systemSaver=power.isPowerSaveMode
+        }
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            when(event){
+                Lifecycle.Event.ON_RESUME->{resumed=true;refreshPower()}
+                Lifecycle.Event.ON_PAUSE,Lifecycle.Event.ON_STOP,Lifecycle.Event.ON_DESTROY->resumed=false
+                else->Unit
+            }
+        }
+        val receiver=object:BroadcastReceiver(){
+            override fun onReceive(context:Context,intent:Intent){refreshPower()}
+        }
+        val filter=IntentFilter().apply{
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        owner.lifecycle.addObserver(observer)
+        ContextCompat.registerReceiver(ctx,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
+        onDispose{
+            owner.lifecycle.removeObserver(observer)
+            ctx.unregisterReceiver(receiver)
+        }
+    }
+    val allowMotion=running&&foreground&&resumed&&interactive&&!systemSaver&&energyMode!=EnergyMode.SAVER&&!showProxies&&!showProfiles&&!showAdd&&!showEnergy
+    val frameInterval=if(energyMode==EnergyMode.PERFORMANCE)40L else 80L
     LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
@@ -225,14 +261,40 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
         item {
             Box(Modifier.fillMaxWidth().height(270.dp),contentAlignment=Alignment.Center) {
                 val ring=accent.copy(alpha=if(running) .20f else .08f)
+                // Frame state is read only in Canvas; no recurring Home recomposition.
+                // Lazy item disposal, lifecycle pause, screen off and battery saver cancel the loop.
+                val phase=remember{mutableFloatStateOf(0f)}
+                LaunchedEffect(allowMotion,frameInterval){
+                    if(!allowMotion){phase.floatValue=0f;return@LaunchedEffect}
+                    val started=SystemClock.elapsedRealtime()
+                    while(isActive&&power.isInteractive&&!power.isPowerSaveMode){
+                        phase.floatValue=((SystemClock.elapsedRealtime()-started)%4800L)/4800f
+                        delay(frameInterval)
+                    }
+                }
                 Canvas(Modifier.fillMaxSize()) {
                     val r=size.minDimension/2
-                    drawCircle(ring,r*.94f*pulse,style=Stroke(1.dp.toPx()))
+                    val p=if(allowMotion)phase.floatValue else 0f
+                    val breath=(0.5+0.5*kotlin.math.sin(p*2*Math.PI)).toFloat()
+                    drawCircle(ring,r*.94f,style=Stroke(1.dp.toPx()))
                     drawCircle(ring,r*.79f,style=Stroke(1.dp.toPx()))
+                    if(running){
+                        val wave=if(allowMotion) .80f+.13f*breath else .86f
+                        drawCircle(accent.copy(alpha=if(allowMotion).09f+.12f*(1-breath) else .14f),r*wave,style=Stroke(3.dp.toPx()))
+                        val radius=r*.94f
+                        drawArc(accent.copy(alpha=.78f),p*360f-90f,65f,false,
+                            topLeft=Offset(center.x-radius,center.y-radius),
+                            size=androidx.compose.ui.geometry.Size(radius*2,radius*2),
+                            style=Stroke(2.dp.toPx(),cap=androidx.compose.ui.graphics.StrokeCap.Round))
+                        drawArc(accent.copy(alpha=.38f),p*360f+90f,42f,false,
+                            topLeft=Offset(center.x-radius,center.y-radius),
+                            size=androidx.compose.ui.geometry.Size(radius*2,radius*2),
+                            style=Stroke(2.dp.toPx(),cap=androidx.compose.ui.graphics.StrokeCap.Round))
+                    }
                     for(i in 0..11) {
                         val angle=i*Math.PI/6
-                        val dist=r*.88f*pulse
-                        drawCircle(ring,3.dp.toPx(),Offset(center.x+(kotlin.math.cos(angle)*dist).toFloat(),center.y+(kotlin.math.sin(angle)*dist).toFloat()))
+                        val dist=r*.88f
+                        drawCircle(ring,2.dp.toPx(),Offset(center.x+(kotlin.math.cos(angle)*dist).toFloat(),center.y+(kotlin.math.sin(angle)*dist).toFloat()))
                     }
                 }
                 Column(horizontalAlignment=Alignment.CenterHorizontally) {

@@ -20,3 +20,6 @@ Home includes a Split Tunneling shortcut with a searchable local list of interne
 
 ### v0.7 energy management
 Home → Battery & Performance. Smart Adaptive is default (10/15 minute URL-test intervals sampled at connect/reload); Saver uses 15 minutes; Performance uses 3 minutes. Native idle/Doze pause remains enabled. Generated groups only; no changes to DNS, routing, keepalives, or Android lockdown. Background subscription refresh is batched, battery-constrained outside Performance, with exponential retry and no reload for identical content. Actual energy savings require physical-device testing. No forced reconnect when changing energy mode.
+
+### v0.7.1
+Connected Home has a breathing ring and orbiting arcs. Smart mode draws at about 12.5 fps, Performance at about 25 fps; Saver and Android power saver use a static indicator. Animation only runs in a resumed, foreground, interactive Home without modal overlays and is cancelled when the lazy item leaves composition. Canvas-only state invalidation avoids full Home recompositions. No network activity or wake locks are added. Actual energy impact requires device measurements.
