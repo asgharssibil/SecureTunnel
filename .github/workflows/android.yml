@@ -1,63 +1,94 @@
-name: Build and publish debug APK
+name: Build SecureTunnel VPN
 on:
   push:
-    branches: [main]
-  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4.2.2
-      - uses: actions/setup-java@v4.7.1
+        with:
+          path: overlay
+      - name: Fetch pinned sing-box core and matching Android client
+        run: |
+          git clone --depth 1 --branch v1.14.7 https://github.com/SagerNet/sing-box.git core
+          git -C core submodule update --init --recursive clients/android
+          test "$(git -C core/clients/android rev-parse HEAD)" = f8d872366f15945f2bde7ebd2f8c47079ff36494
+          python3 overlay/full/apply.py core/clients/android
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install required Android SDK packages
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r28
+      - name: Build native ARM64 Libbox
+        working-directory: core
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+          mkdir -p clients/android/app/libs
+          cp libbox.aar libbox-legacy.aar clients/android/app/libs/
+          unzip -l libbox.aar | grep 'jni/arm64-v8a/'
+      - name: Install Android SDK
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
-          "$SDKMANAGER" 'platforms;android-34' 'build-tools;34.0.0'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
-      - run: gradle assembleDebug --no-daemon --stacktrace
-      - name: Verify APK and create checksum
+          "$SDKMANAGER" 'platforms;android-37.1'
+      - name: Build integrated Android app
+        working-directory: core/clients/android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
-          cd app/build/outputs/apk/debug
-          test -s app-debug.apk
-          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --verbose app-debug.apk
-          sha256sum app-debug.apk > app-debug.apk.sha256
+          ./gradlew :app:assembleOtherDebug --no-daemon --stacktrace
+      - name: Verify native library, APK and signing
+        run: |
+          mkdir -p dist
+          APK="$(find core/clients/android/app/build/outputs/apk/other/debug -type f -name '*arm64-v8a*.apk' -print -quit)"
+          test -s "$APK"
+          cp "$APK" dist/SecureTunnel-arm64-debug.apk
+          unzip -l dist/SecureTunnel-arm64-debug.apk | grep -E 'lib/arm64-v8a/.*\.so'
+          SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$SIGNER" verify --verbose dist/SecureTunnel-arm64-debug.apk
+          (cd dist && sha256sum SecureTunnel-arm64-debug.apk > SecureTunnel-arm64-debug.apk.sha256)
+      - name: Archive corresponding source and build overlay
+        run: |
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude='*.aar' --exclude='*.apk' -czf dist/SecureTunnel-source.tar.gz core overlay
       - uses: actions/upload-artifact@v4
         with:
-          name: SecureTunnel-debug-apk
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/app-debug.apk.sha256
+          name: SecureTunnel-full-arm64
+          path: dist/*
           if-no-files-found: error
   publish:
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: SecureTunnel-debug-apk
-          path: release
-      - name: Publish APK to GitHub Releases
+          name: SecureTunnel-full-arm64
+          path: dist
+      - name: Publish testing APK and source
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v0.1.1-debug-${{ github.run_id }}-${{ github.run_attempt }}
+          TAG: v0.2.0-test-${{ github.run_id }}-${{ github.run_attempt }}
           COMMIT: ${{ github.sha }}
         run: |
-          cd release
-          sha256sum -c app-debug.apk.sha256
-          gh release create "$TAG" app-debug.apk app-debug.apk.sha256 --target "$COMMIT" --title "SecureTunnel companion $TAG" --prerelease --notes "Debug-signed companion APK. Build and signature checks passed in CI; device/privacy behavior is not certified."
+          cd dist
+          sha256sum -c SecureTunnel-arm64-debug.apk.sha256
+          gh release create "$TAG" * --target "$COMMIT" --title "SecureTunnel VPN $TAG" --prerelease --notes "ARM64 debug-signed independent client based on sing-box v1.14.7. GPL-3.0-or-later source included; not affiliated with upstream. Device and leak tests are not certified."
