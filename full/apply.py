@@ -146,3 +146,13 @@ replace(nav, '        composable(\n            route = "settings/profile_overrid
 
         composable(
             route = "settings/profile_override",''')
+
+# v0.7: energy policy applied to generated URL-test groups at runtime, preserving provider files.
+shutil.copy2(overlay / "EnergyPolicy.kt", dest / "EnergyPolicy.kt")
+shutil.copy2(overlay / "EnergyScreen.kt", dest / "EnergyScreen.kt")
+box_service = base / "bg/BoxService.kt"
+s = box_service.read_text()
+old = "val content = File(profile.typed.path).readText()"
+assert s.count(old) == 2, "energy policy service start/reload anchors"
+s = s.replace(old, "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, File(profile.typed.path).readText())")
+box_service.write_text(s)

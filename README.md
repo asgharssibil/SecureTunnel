@@ -17,3 +17,6 @@ A permanent private signing key is required in the GitHub Actions repository sec
 
 ## v0.6.0
 Home includes a Split Tunneling shortcut with a searchable local list of internet-capable installed applications, native Android VPN Include/Exclude routing, manual Apply and reload, a warning for Include mode, and a lock-down compatibility warning. Existing automatic managed mode is replaced only upon applying enabled manual routing. SecureTunnel itself remains in the tunnel as required by the existing core. App lists are not uploaded. Device routing and in-app update must still be tested on Android.
+
+### v0.7 energy management
+Home → Battery & Performance. Smart Adaptive is default (10/15 minute URL-test intervals sampled at connect/reload); Saver uses 15 minutes; Performance uses 3 minutes. Native idle/Doze pause remains enabled. Generated groups only; no changes to DNS, routing, keepalives, or Android lockdown. Background subscription refresh is batched, battery-constrained outside Performance, with exponential retry and no reload for identical content. Actual energy savings require physical-device testing. No forced reconnect when changing energy mode.

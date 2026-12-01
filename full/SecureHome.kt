@@ -141,6 +141,8 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     var showProfiles by remember{mutableStateOf(false)}
     var showAdd by remember{mutableStateOf(false)}
     var showProxies by remember{mutableStateOf(false)}
+    var showEnergy by remember{mutableStateOf(false)}
+    var energyMode by remember{mutableStateOf(EnergyPolicy.mode(ctx))}
     var raw by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
@@ -195,8 +197,12 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     val padding=LocalScaffoldPadding.current
     val accent=MaterialTheme.colorScheme.primary
     val tone=if(running) accent else MaterialTheme.colorScheme.onSurfaceVariant
-    val anim=rememberInfiniteTransition(label="connection glow")
-    val pulse by anim.animateFloat(initialValue=0.8f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1900),RepeatMode.Reverse),label="pulse")
+    val foreground by io.nekohasekai.sfa.utils.AppLifecycleObserver.isForeground.collectAsState()
+    val pulse=if(running&&foreground&&energyMode==EnergyMode.PERFORMANCE){
+        val anim=rememberInfiniteTransition(label="connection glow")
+        val value by anim.animateFloat(initialValue=0.8f,targetValue=1f,animationSpec=infiniteRepeatable(tween(1900),RepeatMode.Reverse),label="pulse")
+        value
+    }else 1f
     LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
@@ -280,6 +286,19 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
             }
         }
         item {
+            ElevatedCard(onClick={showEnergy=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
+                Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                    Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center){Text("⚡",style=MaterialTheme.typography.headlineMedium,color=MaterialTheme.colorScheme.onPrimaryContainer)}
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Battery & Performance",fontWeight=FontWeight.Bold)
+                        Text(energyMode.label,style=MaterialTheme.typography.bodySmall)
+                    }
+                    Text("›",style=MaterialTheme.typography.headlineMedium)
+                }
+            }
+        }
+        item {
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                 OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↑ Upload",style=MaterialTheme.typography.labelMedium);Text(ui.uplink,fontWeight=FontWeight.Bold);Text(ui.uplinkTotal,style=MaterialTheme.typography.bodySmall)}}
                 OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↓ Download",style=MaterialTheme.typography.labelMedium);Text(ui.downlink,fontWeight=FontWeight.Bold);Text(ui.downlinkTotal,style=MaterialTheme.typography.bodySmall)}}
@@ -294,6 +313,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
             }
         }
     }
+    if(showEnergy) EnergySheet(status,ui){energyMode=EnergyPolicy.mode(ctx);showEnergy=false}
     if(showProfiles) ModalBottomSheet(onDismissRequest={showProfiles=false}) {
         Column(Modifier.padding(horizontal=18.dp,vertical=8.dp)) {
             Text("Subscriptions",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)

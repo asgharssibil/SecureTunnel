@@ -45,7 +45,7 @@ class SubscriptionStore(private val context:Context) {
             val c=url.openConnection() as HttpURLConnection
             try {
                 c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false;c.useCaches=false
-                c.setRequestProperty("User-Agent","SecureTunnel/0.6.0 sing-box")
+                c.setRequestProperty("User-Agent","SecureTunnel/0.7.0 sing-box")
                 val code=c.responseCode
                 if(code in 300..399) { url=URL(url,c.getHeaderField("Location") ?: error("Missing redirect")); return@repeat }
                 require(code in 200..299){"Subscription server returned HTTP $code"}
@@ -81,29 +81,36 @@ class SubscriptionStore(private val context:Context) {
         // A truncated or partly unsupported refresh must not silently remove working servers.
         require(result.skipped == 0 || result.skipped <= old.skipped && result.count >= old.count) { "Partial refresh rejected" }
         val profile=ProfileManager.get(old.profileId) ?: error("Profile deleted; import subscription again")
-        val f=AtomicFile(File(profile.typed.path)); val stream=f.startWrite()
-        try {stream.write(result.config.toByteArray(Charsets.UTF_8));f.finishWrite(stream)} catch(e:Exception){f.failWrite(stream);throw e}
+        val profileFile=File(profile.typed.path)
+        val contentChanged=!profileFile.exists()||profileFile.readText()!=result.config
+        if(contentChanged){
+            val f=AtomicFile(profileFile); val stream=f.startWrite()
+            try {stream.write(result.config.toByteArray(Charsets.UTF_8));f.finishWrite(stream)} catch(e:Exception){f.failWrite(stream);throw e}
+        }
         val item=old.copy(count=result.count,skipped=result.skipped,updated=System.currentTimeMillis(),generated=result.generated)
         save(items.map{if(it.id==id)item else it});
-        if(Settings.selectedProfile==profile.id) runCatching { Libbox.newStandaloneCommandClient().serviceReload() }
+        if(contentChanged&&Settings.selectedProfile==profile.id) runCatching { Libbox.newStandaloneCommandClient().serviceReload() }
         item
     }}
     suspend fun setAuto(id:String,enabled:Boolean)=withContext(Dispatchers.IO){mutex.withLock{save(list().map{if(it.id==id)it.copy(auto=enabled&&it.url.isNotEmpty()) else it});schedule(context)}}
     suspend fun select(id:String)=withContext(Dispatchers.IO){mutex.withLock{ val p=list().first{it.id==id};require(ProfileManager.get(p.profileId)!=null);Settings.selectedProfile=p.profileId }}
     suspend fun remove(id:String)=withContext(Dispatchers.IO){mutex.withLock{save(list().filterNot{it.id==id});schedule(context)}}
+    fun reschedule(){schedule(context)}
     private fun schedule(context:Context){
         val w=WorkManager.getInstance(context)
         if(list().none{it.auto}) {w.cancelUniqueWork("secure-subscriptions-daily");return}
-        val request=PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(24,TimeUnit.HOURS).setInitialDelay(24,TimeUnit.HOURS).setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()).build()
-        w.enqueueUniquePeriodicWork("secure-subscriptions-daily",ExistingPeriodicWorkPolicy.KEEP,request)
+        val mode=EnergyPolicy.mode(context)
+        val constraints=Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(mode!=EnergyMode.PERFORMANCE).build()
+        val request=PeriodicWorkRequestBuilder<SubscriptionRefreshWorker>(24,TimeUnit.HOURS,4,TimeUnit.HOURS).setInitialDelay(24,TimeUnit.HOURS).setConstraints(constraints).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,if(mode==EnergyMode.SAVER)60L else 30L,TimeUnit.MINUTES).build()
+        w.enqueueUniquePeriodicWork("secure-subscriptions-daily",ExistingPeriodicWorkPolicy.UPDATE,request)
     }
 }
 class SubscriptionRefreshWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params) {
     override suspend fun doWork():Result {
         val s=SubscriptionStore(applicationContext)
         var failed=false
-        for(item in s.list().filter{it.auto&&it.url.isNotEmpty()}) {
-            if(runCatching{s.refresh(item.id)}.isFailure) failed=true
+        for(item in s.list().filter{it.auto&&it.url.isNotEmpty()&&System.currentTimeMillis()-it.updated>=20L*60*60*1000}) {
+            try{s.refresh(item.id)}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){failed=true}
         }
         return if(failed)Result.retry() else Result.success()
     }
