@@ -124,3 +124,6 @@ replace(manifest, '        <provider\n            android:name="androidx.core.co
             android:name="androidx.core.content.FileProvider"''')
 (app / "src/main/res/xml/secure_update_paths.xml").write_text('<paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="updates" path="secure-updates/" /></paths>')
 replace(main, 'Theme(dynamicColor = false) {\n                    App()', 'Theme(dynamicColor = false) {\n                    io.nekohasekai.sfa.secure.SecureUpdateGate(this@MainActivity) { App() }')
+
+# Sign the assembled variant externally, but never publish a debuggable application.
+replace(gradle, '        debug {\n            if (getProps("KEYSTORE_PASS")', '        debug {\n            isDebuggable = false\n            if (getProps("KEYSTORE_PASS")')

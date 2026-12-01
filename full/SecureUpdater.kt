@@ -137,7 +137,7 @@ private class SecureUpdater(private val activity:Activity) {
         cached(u)?.let{return it}
         require(validNewer(u))
         val output=file(u)
-        val temp=File(dir(),u.asset+".part")
+        val temp=File(dir(),u.asset+".part.apk")
         temp.delete()
         try {
             request(u.url(),"application/octet-stream") { c ->
@@ -189,7 +189,8 @@ fun SecureUpdateGate(activity:Activity,content:@Composable ()->Unit) {
         scope.launch {
             try {
                 val f=withContext(Dispatchers.IO){
-                    updater.download(u){p->scope.launch{progress=p}}
+                    var last = -1
+                    updater.download(u){p-> val percent=(p*100).toInt(); if(percent!=last){last=percent;scope.launch{progress=p}} }
                 }
                 ready=f
                 if(launchInstaller)installer(f)

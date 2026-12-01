@@ -110,6 +110,7 @@ jobs:
           grep -F "package: name='com.securetunnel.vpn'" "$RUNNER_TEMP/st-badging.txt"
           grep -F "versionName='$ST_VERSION'" "$RUNNER_TEMP/st-badging.txt"
           grep -F "versionCode='$ST_VERSION_CODE'" "$RUNNER_TEMP/st-badging.txt"
+          if grep -F "application-debuggable" "$RUNNER_TEMP/st-badging.txt"; then echo "::error::Debuggable APK rejected"; exit 1; fi
           export SIGNED OUT
           python3 - <<'PY'
           import os,json,hashlib,pathlib,re
