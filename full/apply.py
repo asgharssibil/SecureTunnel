@@ -1,5 +1,5 @@
 from pathlib import Path
-import re, shutil, sys
+import re, shutil, sys, json
 root = Path(sys.argv[1])
 overlay = Path(__file__).parent
 app = root / "app"
@@ -54,7 +54,8 @@ shutil.copy2(overlay / "PrivacyActivity.kt", dest / "PrivacyActivity.kt")
 
 # v0.3.0 subscription overlay
 version = root / "version.properties"
-version.write_text(re.sub(r"^VERSION_NAME=.*$", "VERSION_NAME=0.4.0", re.sub(r"^VERSION_CODE=.*$", "VERSION_CODE=754", version.read_text(), flags=re.M), flags=re.M))
+release = json.loads((overlay / "release-version.json").read_text())
+version.write_text(re.sub(r"^VERSION_NAME=.*$", "VERSION_NAME=" + release["versionName"], re.sub(r"^VERSION_CODE=.*$", "VERSION_CODE=" + str(release["versionCode"]), version.read_text(), flags=re.M), flags=re.M))
 replace(manifest, '<activity android:name=".secure.PrivacyActivity"', '<activity android:name=".secure.SubscriptionActivity" android:exported="false" android:theme="@style/AppTheme" />\n        <activity android:name=".secure.PrivacyActivity"')
 # Expose subscription management in the existing navigation without removing native tabs.
 s = main.read_text()
@@ -108,3 +109,18 @@ replace(dash, '    val sheetState = rememberModalBottomSheetState()', '''    if 
     val sheetState = rememberModalBottomSheetState()''')
 dashboard_vm = base / "compose/screen/dashboard/DashboardViewModel.kt"
 replace(dashboard_vm, '    private fun loadProfiles() {', '    fun reloadSecureProfiles() = loadProfiles()\n\n    private fun loadProfiles() {')
+
+# v0.5: mandatory in-app updates from the verified stable release channel.
+shutil.copy2(overlay / "SecureUpdater.kt", dest / "SecureUpdater.kt")
+replace(manifest, '<uses-permission android:name="android.permission.INTERNET" />', '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />')
+replace(manifest, '        <provider\n            android:name="androidx.core.content.FileProvider"', '''        <provider
+            android:name="io.nekohasekai.sfa.secure.UpdateFileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/secure_update_paths" />
+        </provider>
+        <provider
+            android:name="androidx.core.content.FileProvider"''')
+(app / "src/main/res/xml/secure_update_paths.xml").write_text('<paths xmlns:android="http://schemas.android.com/apk/res/android"><cache-path name="updates" path="secure-updates/" /></paths>')
+replace(main, 'Theme(dynamicColor = false) {\n                    App()', 'Theme(dynamicColor = false) {\n                    io.nekohasekai.sfa.secure.SecureUpdateGate(this@MainActivity) { App() }')

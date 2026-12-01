@@ -9,10 +9,23 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    outputs:
+      signed: ${{ steps.verify.outputs.signed }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - uses: actions/checkout@v4.2.2
         with:
           path: overlay
+      - name: Read release version
+        id: release
+        run: |
+          python3 - <<'PY'
+          import os,json,re
+          v=json.load(open('overlay/full/release-version.json'))
+          assert re.fullmatch(r'\d+\.\d+\.\d+',v['versionName']) and isinstance(v['versionCode'],int)
+          with open(os.environ['GITHUB_ENV'],'a') as f: f.write(f"ST_VERSION={v['versionName']}\nST_VERSION_CODE={v['versionCode']}\n")
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f: f.write(f"version={v['versionName']}\n")
+          PY
       - name: Fetch pinned sing-box core and matching Android client
         run: |
           git clone --depth 1 --branch v1.14.7 https://github.com/SagerNet/sing-box.git core
@@ -56,47 +69,88 @@ jobs:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
           ./gradlew :app:assembleOtherDebug --no-daemon --stacktrace
-      - name: Verify native library, APK and signing
+      - name: Sign and verify APK
+        id: verify
+        env:
+          ST_SIGNING_BUNDLE: ${{ secrets.SECURETUNNEL_SIGNING_BUNDLE }}
         run: |
+          set -euo pipefail
           mkdir -p dist
           APK="$(find core/clients/android/app/build/outputs/apk/other/debug -type f -name '*arm64-v8a*.apk' -print -quit)"
           test -s "$APK"
-          cp "$APK" dist/SecureTunnel-v0.4.0-arm64.apk
-          unzip -l dist/SecureTunnel-v0.4.0-arm64.apk | grep -E 'lib/arm64-v8a/.*\.so'
+          OUT="dist/SecureTunnel-v${ST_VERSION}-arm64.apk"
           SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
-          "$SIGNER" verify --verbose dist/SecureTunnel-v0.4.0-arm64.apk
           AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
-          "$AAPT" dump badging dist/SecureTunnel-v0.4.0-arm64.apk > dist/apk-badging.txt
-          grep -F "package: name='com.securetunnel.vpn'" dist/apk-badging.txt
-          grep -F "versionName='0.4.0'" dist/apk-badging.txt
-          rm dist/apk-badging.txt
-          (cd dist && sha256sum SecureTunnel-v0.4.0-arm64.apk > SecureTunnel-v0.4.0-arm64.apk.sha256)
+          SIGNED=false
+          if [ -n "${ST_SIGNING_BUNDLE:-}" ]; then
+            umask 077
+            KEY="$(mktemp "$RUNNER_TEMP/secure-signing.XXXXXX")"
+            trap 'rm -f "$KEY"; unset ST_PASSWORD ST_SIGNING_BUNDLE' EXIT
+            export KEY
+            ST_PASSWORD="$(python3 - <<'PY'
+          import os,json,base64
+          x=json.loads(os.environ['ST_SIGNING_BUNDLE'])
+          open(os.environ['KEY'],'wb').write(base64.b64decode(x['keystore'],validate=True))
+          print(x['password'])
+          PY
+            )"
+            echo "::add-mask::$ST_PASSWORD"
+            export ST_PASSWORD
+            unset ST_SIGNING_BUNDLE
+            "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias securetunnel --ks-pass env:ST_PASSWORD --key-pass env:ST_PASSWORD --v4-signing-enabled false --out "$OUT" "$APK"
+            SIGNED=true
+          else
+            echo "::warning::No private release signing key configured. Build is for CI testing only; no public update will be published."
+            cp "$APK" "$OUT"
+          fi
+          unzip -l "$OUT" | grep -E 'lib/arm64-v8a/libbox\.so'
+          "$SIGNER" verify --verbose --print-certs "$OUT" > "$RUNNER_TEMP/st-verify.txt"
+          cat "$RUNNER_TEMP/st-verify.txt"
+          "$AAPT" dump badging "$OUT" > "$RUNNER_TEMP/st-badging.txt"
+          grep -F "package: name='com.securetunnel.vpn'" "$RUNNER_TEMP/st-badging.txt"
+          grep -F "versionName='$ST_VERSION'" "$RUNNER_TEMP/st-badging.txt"
+          grep -F "versionCode='$ST_VERSION_CODE'" "$RUNNER_TEMP/st-badging.txt"
+          export SIGNED OUT
+          python3 - <<'PY'
+          import os,json,hashlib,pathlib,re
+          v=json.load(open('overlay/full/release-version.json'))
+          p=pathlib.Path(os.environ['OUT'])
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          (p.parent/(p.name+'.sha256')).write_text(digest+'  '+p.name+'\n')
+          if os.environ['SIGNED']=='true':
+              certs=re.findall(r'Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)',pathlib.Path(os.environ['RUNNER_TEMP'],'st-verify.txt').read_text())
+              assert len(certs)==1 and certs[0].lower()==v['signerSha256'], 'Unexpected signing certificate'
+              manifest=dict(v,packageName='com.securetunnel.vpn',asset=p.name,sha256=digest,size=p.stat().st_size)
+              (p.parent/'update.json').write_text(json.dumps(manifest,separators=(',',':')))
+          PY
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
       - name: Archive corresponding source and build overlay
         run: |
           tar --exclude=.git --exclude=.gradle --exclude=build --exclude='*.aar' --exclude='*.apk' -czf dist/SecureTunnel-source.tar.gz core overlay
       - uses: actions/upload-artifact@v4
         with:
-          name: SecureTunnel-v0.4.0-arm64
+          name: SecureTunnel-build-${{ steps.release.outputs.version }}
           path: dist/*
           if-no-files-found: error
   publish:
     needs: build
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: SecureTunnel-v0.4.0-arm64
+          name: SecureTunnel-build-${{ needs.build.outputs.version }}
           path: dist
-      - name: Publish testing APK and source
+      - name: Publish verified stable release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: v0.4.0-test-${{ github.run_id }}-${{ github.run_attempt }}
+          VERSION: ${{ needs.build.outputs.version }}
           COMMIT: ${{ github.sha }}
         run: |
           cd dist
-          sha256sum -c SecureTunnel-v0.4.0-arm64.apk.sha256
-          gh release create "$TAG" * --target "$COMMIT" --title "SecureTunnel VPN $TAG" --prerelease --notes "ARM64 debug-signed independent client based on sing-box v1.14.7. GPL-3.0-or-later source included; not affiliated with upstream. Device and leak tests are not certified."
+          sha256sum -c "SecureTunnel-v${VERSION}-arm64.apk.sha256"
+          test -s update.json
+          gh release create "v${VERSION}" * --target "$COMMIT" --title "SecureTunnel v${VERSION}" --latest --notes "ARM64 release signed with the permanent SecureTunnel key. Mandatory in-app updates apply to compatible signed installations. GPL-3.0-or-later corresponding source included. Device testing is not certified."
