@@ -23,3 +23,6 @@ Home → Battery & Performance. Smart Adaptive is default (10/15 minute URL-test
 
 ### v0.7.1
 Connected Home has a breathing ring and orbiting arcs. Smart mode draws at about 12.5 fps, Performance at about 25 fps; Saver and Android power saver use a static indicator. Animation only runs in a resumed, foreground, interactive Home without modal overlays and is cancelled when the lazy item leaves composition. Canvas-only state invalidation avoids full Home recompositions. No network activity or wake locks are added. Actual energy impact requires device measurements.
+
+### v0.7.2
+Split Tunneling no longer discards packages solely because INTERNET permission metadata is missing or the package is disabled; search matches all visible packages including system apps and normalizes Persian/Arabic letter variants and spacing. Refresh reloads the local list. Android user/profile package visibility still applies. Privacy includes a system Date & time settings shortcut; no system clock, timezone, GPS or app VPN detection is spoofed. Direct routing does not guarantee an app cannot detect an active system VPN. Device tests required.

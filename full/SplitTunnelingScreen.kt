@@ -36,7 +36,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private data class RoutingApp(val name:String,val pkg:String,val uid:Int,val system:Boolean)
+private data class RoutingApp(val name:String,val pkg:String,val uid:Int,val system:Boolean,val launchable:Boolean,val internet:Boolean,val enabled:Boolean)
+
+private fun searchKey(s:String)=s.lowercase(java.util.Locale.ROOT).replace('ي','ی').replace('ى','ی').replace('ك','ک').replace(Regex("[\\s\\p{M}\\u200C\\u200D_-]+"),"")
 private data class RoutingDraft(val enabled:Boolean,val mode:Int,val packages:Set<String>,val managed:Boolean)
 
 private fun currentRouting()=RoutingDraft(
@@ -76,8 +78,10 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
             apps=withContext(Dispatchers.IO){
                 PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS).mapNotNull{p->
                     val ai=p.applicationInfo?:return@mapNotNull null
-                    if(!ai.enabled||p.packageName==context.packageName||p.requestedPermissions?.contains(Manifest.permission.INTERNET)!=true)return@mapNotNull null
-                    RoutingApp(runCatching{pm.getApplicationLabel(ai).toString()}.getOrDefault(p.packageName),p.packageName,ai.uid,(ai.flags and ApplicationInfo.FLAG_SYSTEM)!=0)
+                    if(p.packageName==context.packageName)return@mapNotNull null
+                    val system=(ai.flags and ApplicationInfo.FLAG_SYSTEM)!=0
+                    val launcher=runCatching{pm.getLaunchIntentForPackage(p.packageName)!=null}.getOrDefault(false)
+                    RoutingApp(runCatching{pm.getApplicationLabel(ai).toString()}.getOrDefault(p.packageName),p.packageName,ai.uid,system,launcher,p.requestedPermissions?.contains(Manifest.permission.INTERNET)==true,ai.enabled)
                 }.distinctBy{it.pkg}.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.name})
             }
         } catch(e:CancellationException){throw e}
@@ -85,7 +89,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
         finally{loading=false}
     }
     val visible=remember(apps,showSystem,query,selected){
-        apps.filter{(showSystem||!it.system||it.pkg in selected)&&(query.isBlank()||it.name.contains(query,true)||it.pkg.contains(query,true))}
+        apps.filter{(showSystem||!it.system||it.launchable||it.pkg in selected||query.isNotBlank())&&(query.isBlank()||searchKey(it.name).contains(searchKey(query))||searchKey(it.pkg).contains(searchKey(query)))}
             .sortedWith(compareByDescending<RoutingApp>{it.pkg in selected}.thenBy(String.CASE_INSENSITIVE_ORDER){it.name})
     }
     fun leave(){
@@ -149,8 +153,9 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                 if(original.managed)Text("Apply replaces automatic app selection with your manual list.",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),placeholder={Text("Search apps")},leadingIcon={Icon(Icons.Default.Search,"Search")},singleLine=true,enabled=!saving)
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text("${selected.size} selected",fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-                    TextButton(onClick={showSystem=!showSystem},enabled=!saving){Text(if(showSystem)"Hide system" else "Show system")}
+                    Text("${selected.size} selected · ${apps.size} apps",fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={reload++},enabled=!saving&&!loading){Text("Refresh")}
+                    TextButton(onClick={showSystem=!showSystem},enabled=!saving){Text(if(showSystem)"Hide system" else "Show all")}
                     TextButton(onClick={selected=emptySet()},enabled=!saving&&selected.isNotEmpty()){Text("Clear")}
                 }
             }
@@ -171,16 +176,16 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                             val bitmap=icon
                             if(bitmap!=null)Image(bitmap.asImageBitmap(),null,Modifier.size(36.dp))else Box(Modifier.size(36.dp))
                             Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)){Text(app.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium);Text(app.pkg,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall)}
+                            Column(Modifier.weight(1f)){Text(app.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium);Text(app.pkg,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall);if(!app.enabled||!app.internet)Text(if(!app.enabled)"Disabled app" else "No Internet permission reported",style=MaterialTheme.typography.labelSmall)}
                             Checkbox(checked=checked,onCheckedChange={toggle()},enabled=!saving)
                         }
                     }
                 }
-                if(!loading&&!failed&&visible.isEmpty())item{Text("No matching apps",Modifier.padding(12.dp))}
+                if(!loading&&!failed&&visible.isEmpty())item{Text("No matching apps. Try Show all or the package name. Secure Folder / work-profile apps may not be visible.",Modifier.padding(12.dp))}
             }
         }else Spacer(Modifier.weight(1f))
         if(enabled&&include&&selected.none{p->apps.any{it.pkg==p}}&&!loading&&!failed)Text("Select at least one app before applying this mode.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-        Text("Android's Block connections without VPN can block direct apps. SecureTunnel itself stays in the VPN.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Direct routing does not hide the Android VPN indicator. Lockdown can block excluded apps. Only apps visible in this Android profile are listed.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
         Button(onClick={if(enabled&&include)confirmInclude=true else applyChanges()},enabled=canSave,modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)){
             if(saving)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Apply")

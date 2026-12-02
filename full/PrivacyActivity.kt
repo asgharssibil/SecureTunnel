@@ -124,6 +124,9 @@ class PrivacyActivity : ComponentActivity() {
         action(c,"Exit IP & device audit","Check public IP, country, timezone, locale, location toggle and Android VPN status.") {
             confirm("Exit IP audit","Requests ipinfo.io. The service may see your actual IP if traffic is outside the VPN.") { audit() }
         }
+        action(c,"Date & time settings","Manually adjust or restore your device timezone. VPN cannot change the system timezone automatically.") {
+            startActivity(Intent(Settings.ACTION_DATE_SETTINGS))
+        }
         action(c,"Kill-switch probe","Explicitly attempt an HTTPS connection on non-VPN networks.") {
             confirm("Potential real IP exposure","This deliberate bypass test may reveal your real IP to ipinfo.io. A failed request does not prove lockdown.") { bypass() }
         }
