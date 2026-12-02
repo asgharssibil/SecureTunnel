@@ -1,6 +1,7 @@
 package io.nekohasekai.sfa.secure
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
@@ -71,7 +72,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
     val include=mode==Settings.PER_APP_PROXY_INCLUDE
     val transition=serviceStatus==Status.Starting||serviceStatus==Status.Stopping
     val changed=original.enabled!=enabled||original.mode!=mode||(original.packages-context.packageName)!=selected||(enabled&&original.managed)
-    val canSave=changed&&!saving&&!transition&&(!enabled||!loading&&!failed)&&(!enabled||!include||selected.any{p->apps.any{it.pkg==p}})
+    val canSave=(changed||enabled)&&!saving&&!transition&&(!enabled||!loading&&!failed)&&(!enabled||!include||selected.any{p->apps.any{it.pkg==p}})
     LaunchedEffect(reload){
         loading=true;failed=false
         try {
@@ -108,6 +109,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                     Settings.perAppProxyList=draft.packages
                     if(draft.enabled)Settings.perAppProxyManagedMode=false
                     Settings.perAppProxyEnabled=draft.enabled
+                    Settings.dataStore.flush()
                 }
                 original=currentRouting()
                 if(serviceStatus==Status.Started){
@@ -185,10 +187,11 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
             }
         }else Spacer(Modifier.weight(1f))
         if(enabled&&include&&selected.none{p->apps.any{it.pkg==p}}&&!loading&&!failed)Text("Select at least one app before applying this mode.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.error)
-        Text("Direct routing does not hide the Android VPN indicator. Lockdown can block excluded apps. Only apps visible in this Android profile are listed.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("If bypassed apps lose Internet after reconnect, check Android lockdown. Disabling lockdown allows direct traffic when VPN stops; do not disable it if you need full protection.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        TextButton(onClick={context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))},enabled=!saving){Text("Check Android Kill Switch")}
         if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
         Button(onClick={if(enabled&&include)confirmInclude=true else applyChanges()},enabled=canSave,modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)){
-            if(saving)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text("Apply")
+            if(saving)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text(if(changed)"Apply" else "Reapply routing")
         }
     }
     if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Discard changes?")},text={Text("Your unsaved routing choices will not be applied.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Discard")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Keep editing")}})

@@ -10,6 +10,8 @@ import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.database.ContentObserver
 import android.os.Build
 import android.os.IBinder
 import android.os.Handler
@@ -39,6 +41,12 @@ import java.util.TimeZone
 
 data class ExitAudit(val ip:String,val country:String,val city:String,val timezone:String)
 private data class LocalPrivacy(val zone:String,val location:Boolean?)
+private data class Underlying(val wifi:Boolean,val cellular:Boolean,val other:Boolean,val validated:Boolean)
+private fun underlying(cm:ConnectivityManager):Underlying?=runCatching{
+    @Suppress("DEPRECATION")
+    val caps=cm.allNetworks.mapNotNull{cm.getNetworkCapabilities(it)}.filter{!it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)&&it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)}
+    Underlying(caps.any{it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)},caps.any{it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)},caps.any{!it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)&&!it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)},caps.any{it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)})
+}.getOrNull()
 private fun localPrivacy(context:Context):LocalPrivacy {
     val location=runCatching {
         val manager=context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
@@ -83,17 +91,26 @@ class HomePrivacyState internal constructor() {
     var refresh by mutableIntStateOf(0)
     var confirm by mutableStateOf(false)
     var originalZone by mutableStateOf("")
+    var originalAutomatic by mutableStateOf<Int?>(null)
+    var restoreNeeded by mutableStateOf(false)
+    var restorePrompt by mutableStateOf(false)
+    var restoreDismissed by mutableStateOf(false)
+    var physicalNetwork by mutableStateOf("Unknown")
+    var physicalOnline by mutableStateOf<Boolean?>(null)
+    var lastProtection by mutableIntStateOf(-1)
+    var splitEnabled by mutableStateOf(false)
+    var splitBypass by mutableStateOf(false)
 }
 @Composable
 fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:String):HomePrivacyState {
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("home_privacy_v1",Context.MODE_PRIVATE)}
-    val state=remember{HomePrivacyState().apply{consent=prefs.getBoolean("consent",false);originalZone=prefs.getString("original_zone","").orEmpty()}}
+    val state=remember{HomePrivacyState().apply{consent=prefs.getBoolean("consent",false);lastProtection=prefs.getInt("last_protection",-1)}}
     val cm=remember(context){context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager}
     var network by remember{mutableStateOf<Network?>(null)}
     val running=status==Status.Started
     // Only monitor while the Home screen is visible. No recurring network polling.
-    DisposableEffect(context,visible){
+    DisposableEffect(context,visible,status,state.refresh){
         if(!visible)return@DisposableEffect onDispose{}
         val handler=Handler(Looper.getMainLooper())
         var alive=true
@@ -101,6 +118,20 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
             val local=localPrivacy(context)
             state.deviceZone=local.zone;state.location=local.location
             network=activeTunnel(cm)
+            val physical=underlying(cm)
+            state.physicalOnline=physical?.let{it.wifi||it.cellular||it.other}
+            state.physicalNetwork=if(physical==null)"Unknown" else {
+                val names=listOfNotNull("Wi-Fi".takeIf{physical.wifi},"Mobile data".takeIf{physical.cellular},"Other network".takeIf{physical.other})
+                if(names.isEmpty())"No physical Internet network detected" else names.joinToString(" + ")+if(physical.validated)" · system validated" else " · Internet not validated"
+            }
+            val snapshot=TimezoneSession.read(context)
+            state.originalZone=snapshot?.zone.orEmpty()
+            state.originalAutomatic=snapshot?.automatic
+            state.restoreNeeded=snapshot!=null&&!TimezoneSession.restored(context,snapshot)
+            if(!state.restoreNeeded){state.restorePrompt=false;state.restoreDismissed=false}
+            state.splitEnabled=io.nekohasekai.sfa.database.Settings.perAppProxyEnabled
+            val mode=io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyMode()
+            state.splitBypass=state.splitEnabled&&(mode==io.nekohasekai.sfa.database.Settings.PER_APP_PROXY_INCLUDE||io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyList().isNotEmpty())
         }
         refreshLocal()
         val receiver=object:BroadcastReceiver(){
@@ -109,19 +140,27 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         val filter=IntentFilter().apply{addAction(Intent.ACTION_TIMEZONE_CHANGED);addAction(LocationManager.MODE_CHANGED_ACTION);addAction(Intent.ACTION_TIME_CHANGED)}
         ContextCompat.registerReceiver(context,receiver,filter,ContextCompat.RECEIVER_NOT_EXPORTED)
         val callback=object:ConnectivityManager.NetworkCallback(){
-            private fun update(){handler.post{if(alive)network=activeTunnel(cm)}}
+            private fun update(){handler.post{if(alive)refreshLocal()}}
             override fun onAvailable(n:Network){update()}
             override fun onLost(n:Network){update()}
             override fun onCapabilitiesChanged(n:Network,c:NetworkCapabilities){update()}
         }
         val registered=if(Build.VERSION.SDK_INT>=24)runCatching{cm.registerDefaultNetworkCallback(callback);true}.getOrDefault(false) else false
-        onDispose{alive=false;context.unregisterReceiver(receiver);if(registered)runCatching{cm.unregisterNetworkCallback(callback)}}
-    }
-    LaunchedEffect(status,visible){
-        if(visible&&status==Status.Stopped&&state.originalZone.isBlank()){
-            state.originalZone=TimeZone.getDefault().id
-            prefs.edit().putString("original_zone",state.originalZone).apply()
+        val physicalCallback=object:ConnectivityManager.NetworkCallback(){
+            private fun update(){handler.post{if(alive)refreshLocal()}}
+            override fun onAvailable(n:Network){update()}
+            override fun onLost(n:Network){update()}
+            override fun onCapabilitiesChanged(n:Network,c:NetworkCapabilities){update()}
         }
+        val physicalRegistered=runCatching{cm.registerNetworkCallback(NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),physicalCallback);true}.getOrDefault(false)
+        val zoneObserver=object:ContentObserver(handler){override fun onChange(selfChange:Boolean){if(alive)refreshLocal()}}
+        val zoneRegistered=runCatching{context.contentResolver.registerContentObserver(Settings.Global.getUriFor(Settings.Global.AUTO_TIME_ZONE),false,zoneObserver);true}.getOrDefault(false)
+        onDispose{alive=false;context.unregisterReceiver(receiver);if(registered)runCatching{cm.unregisterNetworkCallback(callback)};if(physicalRegistered)runCatching{cm.unregisterNetworkCallback(physicalCallback)};if(zoneRegistered)runCatching{context.contentResolver.unregisterContentObserver(zoneObserver)}}
+    }
+    LaunchedEffect(status,visible,state.restoreNeeded){
+        if(status==Status.Started)state.restoreDismissed=false
+        if(visible&&status==Status.Stopped&&state.restoreNeeded&&!state.restoreDismissed)state.restorePrompt=true
+        if(status!=Status.Stopped)state.restorePrompt=false
     }
     LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.refresh){
         state.audit=null
@@ -147,12 +186,18 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
                 state.protection=runCatching{IService.Stub.asInterface(binder).protectionFlags}.getOrDefault(-1)
+                if(state.protection>=0){state.lastProtection=state.protection;prefs.edit().putInt("last_protection",state.protection).apply()}
             }
             override fun onServiceDisconnected(name:ComponentName){state.protection=-1}
         }
         val bound=runCatching{context.bindService(Intent(context,VPNService::class.java).setAction(Action.SERVICE),connection,0)}.getOrDefault(false)
         onDispose{if(bound)runCatching{context.unbindService(connection)}}
     }
+    if(state.restorePrompt&&visible&&status==Status.Stopped)AlertDialog(onDismissRequest={state.restorePrompt=false;state.restoreDismissed=true},
+        title={Text("Restore original timezone")},
+        text={Text("Before VPN: ${state.originalZone}\nAutomatic timezone before VPN: ${when(state.originalAutomatic){1->"On";0->"Off";else->"Unknown"}}\nCurrent: ${state.deviceZone}\nOpen Android settings and restore the previous timezone and automatic setting. SecureTunnel will check again when you return.")},
+        confirmButton={TextButton(onClick={state.restorePrompt=false;state.restoreDismissed=true;context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))}){Text("Open Date & time")}},
+        dismissButton={TextButton(onClick={state.restorePrompt=false;state.restoreDismissed=true}){Text("Later")}})
     if(state.confirm)AlertDialog(onDismissRequest={state.confirm=false},
         title={Text("Automatic exit check?")},
         text={Text("While Home is visible and connected, SecureTunnel requests ipinfo.io after connecting, changing a server or refreshing. The provider sees the request IP. A custom profile may still route directly. No GPS coordinates are collected. You can turn this off at any time.")},
@@ -188,7 +233,8 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             Text("Device timezone: ${state.deviceZone.ifBlank{"Unknown"}}")
             if(mismatch)Text("Timezone mismatch — device and sampled exit use different timezone IDs.",color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)
             if(audit!=null&&!mismatch&&audit.timezone.isNotBlank()&&state.deviceZone==audit.timezone)Text("Timezone IDs match",color=MaterialTheme.colorScheme.primary)
-            if(state.originalZone.isNotBlank())Text("Saved home timezone: ${state.originalZone}",style=MaterialTheme.typography.bodySmall)
+            if(state.originalZone.isNotBlank())Text("Before VPN: ${state.originalZone} · Automatic: ${when(state.originalAutomatic){1->"On";0->"Off";else->"Unknown"}}",style=MaterialTheme.typography.bodySmall)
+            if(!running&&state.restoreNeeded)Text("Restore the saved timezone and automatic setting.",color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)
             TextButton(onClick={context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))}){Text("Change / restore timezone")}
             Text("Location services: "+when(state.location){true->"On";false->"Off";null->"Unknown"})
             TextButton(onClick={context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))}){Text("Location settings")}
@@ -197,7 +243,11 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             Text("Always-on VPN: "+if(flags<0)"Unknown" else if(flags and 1!=0)"On" else "Off")
             Text("Kill switch: "+if(flags<0)"Unknown" else if(flags and 2!=0)"On" else "Off",
                 color=if(flags>=0&&flags and 2==0)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-            if(flags<0)Text("Connect this VPN to read the system protection status.",style=MaterialTheme.typography.bodySmall)
+            if(flags<0)Text("Current protection cannot be read while disconnected. Last observed lockdown: ${if(state.lastProtection<0)"Unknown" else if(state.lastProtection and 2!=0)"On" else "Off"}",style=MaterialTheme.typography.bodySmall)
+            Text("Underlying network: ${state.physicalNetwork}")
+            if(!running&&state.physicalOnline==true)Text("VPN disconnected while a network is present. Keep Android lockdown enabled if you require no direct Internet.",color=MaterialTheme.colorScheme.error)
+            if(!running&&state.physicalOnline==false)Text("No physical network detected. Lockdown settings remain unchanged for protection when Internet returns.",style=MaterialTheme.typography.bodySmall)
+            if(state.splitBypass&&(flags>=0&&flags and 2!=0||flags<0&&state.lastProtection>=0&&state.lastProtection and 2!=0))Text("Split tunneling conflict: Android lockdown can block all excluded apps. Check system VPN settings. Turning lockdown off allows unprotected traffic when the tunnel stops.",color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)
             TextButton(onClick={context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))}){Text("Manage Kill Switch")}
             Text("Android lockdown may block excluded apps. Exit and timezone checks do not prove anonymity.",style=MaterialTheme.typography.bodySmall)
         }

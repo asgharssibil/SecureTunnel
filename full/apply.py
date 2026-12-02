@@ -170,3 +170,11 @@ replace(box_service, "private val binder = ServiceBinder(status)", """private va
             runCatching { (if (vpn.isAlwaysOn()) 1 else 0) or (if (vpn.isLockdownEnabled()) 2 else 0) }.getOrDefault(-1)
         } else -1
     }""")
+
+# v0.8.1: persist actual pre-connect timezone from service, not a stale UI snapshot.
+shutil.copy2(overlay / "TimezoneSession.kt", dest / "TimezoneSession.kt")
+replace(box_service, "    private suspend fun startService() {\n        try {", """    private suspend fun startService() {
+        try {
+            if (service is android.net.VpnService) {
+                runCatching { io.nekohasekai.sfa.secure.TimezoneSession.capture(service) }
+            }""")
