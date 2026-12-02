@@ -165,7 +165,8 @@ binder = base / "bg/ServiceBinder.kt"
 replace(binder, "class ServiceBinder(private val status: MutableLiveData<Status>)", "class ServiceBinder(private val status: MutableLiveData<Status>, private val protection: () -> Int = { -1 })")
 replace(binder, "    override fun getStatus(): Int", "    override fun getProtectionFlags(): Int = protection()\n\n    override fun getStatus(): Int")
 replace(box_service, "private val binder = ServiceBinder(status)", """private val binder = ServiceBinder(status) {
-        if (android.os.Build.VERSION.SDK_INT >= 29 && service is android.net.VpnService) {
-            runCatching { (if (service.isAlwaysOn) 1 else 0) or (if (service.isLockdownEnabled) 2 else 0) }.getOrDefault(-1)
+        val vpn = service as? android.net.VpnService
+        if (android.os.Build.VERSION.SDK_INT >= 29 && vpn != null) {
+            runCatching { (if (vpn.isAlwaysOn()) 1 else 0) or (if (vpn.isLockdownEnabled()) 2 else 0) }.getOrDefault(-1)
         } else -1
     }""")
