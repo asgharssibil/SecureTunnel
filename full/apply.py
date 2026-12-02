@@ -178,3 +178,217 @@ replace(box_service, "    private suspend fun startService() {\n        try {", 
             if (service is android.net.VpnService) {
                 runCatching { io.nekohasekai.sfa.secure.TimezoneSession.capture(service) }
             }""")
+
+# v0.9: a local drop-only TUN during an explicit Smart disconnect.
+shutil.copy2(overlay / "SmartGuardPolicy.kt", dest / "SmartGuardPolicy.kt")
+vpn_service = base / "bg/VPNService.kt"
+replace(vpn_service, "    override fun onDestroy() {\n        service.onDestroy()", "    override fun onDestroy() {\n        closeSmartGuard()\n        service.onDestroy()")
+replace(vpn_service, "    var systemProxyAvailable = false", """    @Volatile private var guardFd: android.os.ParcelFileDescriptor? = null
+    val smartGuardHeld: Boolean get() = guardFd != null
+
+    @Synchronized
+    fun establishSmartGuard() {
+        // Full IPv4/IPv6 coverage, no allowBypass and no forwarding.
+        // Keep the previous TUN open until the replacement is established.
+        val builder = Builder().setSession("SecureTunnel local guard")
+            .setMtu(1280)
+            .addAddress("10.254.254.1", 30)
+            .addAddress("fdfe:dcba:9877::1", 126)
+            .addRoute("0.0.0.0", 0)
+            .addRoute("::", 0)
+            .addDnsServer("10.254.254.2")
+            .addDnsServer("fdfe:dcba:9877::2")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
+        if (Settings.perAppProxyEnabled) {
+            val apps = Settings.getEffectivePerAppProxyList()
+            val own = packageName
+            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                // Include self, so app-originated ordinary sockets are blocked too.
+                for (name in apps + own) {
+                    try { builder.addAllowedApplication(name) }
+                    catch (_: NameNotFoundException) {}
+                }
+            } else {
+                for (name in apps - own) {
+                    try { builder.addDisallowedApplication(name) }
+                    catch (_: NameNotFoundException) {}
+                }
+            }
+        }
+        val next = builder.establish() ?: error("Cannot establish local VPN guard")
+        val previous = guardFd
+        guardFd = next
+        runCatching { previous?.close() }
+        // No reader/forwarder: packets queued in this TUN are dropped; no traffic
+        // is emitted by the guard. Excluded apps keep their ordinary network.
+    }
+
+    @Synchronized
+    fun closeSmartGuard() {
+        val old = guardFd
+        guardFd = null
+        runCatching { old?.close() }
+    }
+
+    var systemProxyAvailable = false""")
+replace(box_service, "import java.io.File", """import java.io.File
+import io.nekohasekai.sfa.secure.SmartGuardPolicy
+import io.nekohasekai.sfa.secure.GuardMode
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock""")
+replace(box_service, "    private val status = MutableLiveData(Status.Stopped)", """    private val engineLock = Mutex()
+    @Volatile private var guardPaused = false
+    private val status = MutableLiveData(Status.Stopped)""")
+replace(box_service, "(if (vpn.isLockdownEnabled()) 2 else 0) }.getOrDefault(-1)", "(if (vpn.isLockdownEnabled()) 2 else 0) or (if (guardPaused && vpn.smartGuardHeld && status.value == Status.Stopped) 4 else 0) }.getOrDefault(-1)")
+replace(box_service, "                if (idle) {\n                    commandServer.pause()", "                if (guardPaused || status.value != Status.Started || !::commandServer.isInitialized) continue\n                if (idle) {\n                    commandServer.pause()")
+replace(box_service, """                    Action.SERVICE_CLOSE -> {
+                        stopService()
+                    }""", """                    Action.SERVICE_CLOSE -> {
+                        stopService()
+                    }
+                    SmartGuardPolicy.RELEASE -> {
+                        releasePausedGuard()
+                    }""")
+replace(box_service, "    private suspend fun startService() {\n        try {", "    private suspend fun startService() = engineLock.withLock {\n        startServiceLocked()\n    }\n\n    private suspend fun startServiceLocked() {\n        try {")
+replace(box_service, """            status.postValue(Status.Started)
+            withContext(Dispatchers.Main) {""", """            (service as? VPNService)?.closeSmartGuard()
+            guardPaused = false
+            status.postValue(Status.Started)
+            withContext(Dispatchers.Main) {""")
+replace(box_service, "    suspend fun serviceReload0() {\n        val selectedProfileId", """    suspend fun serviceReload0() = engineLock.withLock {
+        // Background subscription refresh cannot resume a paused connection.
+        if (guardPaused || status.value != Status.Started) return@withLock
+        serviceReloadLocked()
+    }
+
+    private suspend fun serviceReloadLocked() {
+        val selectedProfileId""")
+replace(box_service, """        if (::commandServer.isInitialized) {
+            idleModeUpdates.trySend""", """        if (!guardPaused && status.value == Status.Started && ::commandServer.isInitialized) {
+            idleModeUpdates.trySend""")
+replace(box_service, """    private fun stopService() {
+        if (status.value != Status.Started) return
+        status.value = Status.Stopping
+        if (receiverRegistered)""", """    private fun stopService(force: Boolean = false) {
+        if (status.value != Status.Started) return
+        status.value = Status.Stopping
+        val vpn = service as? VPNService
+        if (!force && vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART) {
+            GlobalScope.launch(Dispatchers.IO) {
+                engineLock.withLock {
+                    try {
+                        vpn.establishSmartGuard()
+                    } catch (e: Exception) {
+                        // Do not tear down the current tunnel if the replacement fails.
+                        withContext(Dispatchers.Main) {
+                            status.value = Status.Started
+                            binder.broadcast { it.onServiceAlert(Alert.CreateService.ordinal, "Local guard could not start; disconnect canceled.") }
+                        }
+                        return@withLock
+                    }
+                    guardPaused = true
+                    closeEngineForGuard()
+                    Settings.startedByUser = false
+                    Settings.dataStore.flush()
+                    withContext(Dispatchers.Main) {
+                        notification.showGuard()
+                        status.value = Status.Stopped
+                    }
+                }
+            }
+            return
+        }
+        if (receiverRegistered)""")
+replace(box_service, """        GlobalScope.launch(Dispatchers.IO) {
+            val pfd = fileDescriptor
+            if (pfd != null)""", """        GlobalScope.launch(Dispatchers.IO) {
+            engineLock.withLock {
+            val pfd = fileDescriptor
+            if (pfd != null)""")
+replace(box_service, """                status.value = Status.Stopped
+                service.stopSelf()
+            }
+        }
+    }
+
+    private fun closeService()""", """                status.value = Status.Stopped
+                service.stopSelf()
+            }
+            }
+        }
+    }
+
+    private fun closeEngineForGuard() {
+        val pfd = fileDescriptor
+        fileDescriptor = null
+        runCatching { pfd?.close() }
+        runCatching { DefaultNetworkMonitor.stop() }
+        if (::commandServer.isInitialized) {
+            runCatching { closeService() }
+            runCatching { commandServer.close() }
+        }
+    }
+
+    private fun releasePausedGuard() {
+        if (!guardPaused || status.value != Status.Stopped) return
+        (service as? VPNService)?.closeSmartGuard()
+        guardPaused = false
+        if (receiverRegistered) {
+            service.unregisterReceiver(receiver)
+            receiverRegistered = false
+        }
+        notification.close()
+        service.stopSelf()
+    }
+
+    private fun closeService()""")
+# If a reconnect fails, recreate the drop tunnel before closing the failed native engine.
+replace(box_service, """    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        Settings.startedByUser = false""", """    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        val vpn = service as? VPNService
+        if (vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART) {
+            if (runCatching { vpn.establishSmartGuard() }.isSuccess) {
+                guardPaused = true
+                closeEngineForGuard()
+                Settings.startedByUser = false
+                Settings.dataStore.flush()
+                withContext(Dispatchers.Main) {
+                    notification.showGuard()
+                    binder.broadcast { callback -> callback.onServiceAlert(type.ordinal, message) }
+                    status.value = Status.Stopped
+                }
+                return
+            }
+        }
+        vpn?.closeSmartGuard()
+        guardPaused = false
+        Settings.startedByUser = false""")
+replace(box_service, "                    addAction(Action.SERVICE_CLOSE)", "                    addAction(Action.SERVICE_CLOSE)\n                    addAction(SmartGuardPolicy.RELEASE)")
+replace(box_service, """    internal fun onRevoke() {
+        stopService()
+    }""", """    internal fun onRevoke() {
+        if (guardPaused && status.value == Status.Stopped) releasePausedGuard()
+        else stopService(force = true)
+    }""")
+# Prevent retained guard state from swallowing normal reconnect start. Status remains Stopped
+# with a foreground service while paused. Android starts it via the existing request flow.
+notifier = base / "bg/ServiceNotification.kt"
+replace(notifier, "    suspend fun start() {", """    fun showGuard() {
+        commandClient.disconnect()
+        if (receiverRegistered) {
+            service.unregisterReceiver(this)
+            receiverRegistered = false
+        }
+        val guardNotification = NotificationCompat.Builder(service, notificationChannel)
+            .setShowWhen(false).setOngoing(true).setOnlyAlertOnce(true)
+            .setSmallIcon(R.drawable.ic_menu)
+            .setContentTitle("SecureTunnel — Smart guard")
+            .setContentText("VPN server disconnected; local blocking active")
+            .setContentIntent(PendingIntent.getActivity(service, 0,
+                Intent(service, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT), flags))
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setPriority(NotificationCompat.PRIORITY_LOW).build()
+        service.startForeground(notificationId, guardNotification)
+    }
+
+    suspend fun start() {""")

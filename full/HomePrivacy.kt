@@ -98,6 +98,11 @@ class HomePrivacyState internal constructor() {
     var physicalNetwork by mutableStateOf("Unknown")
     var physicalOnline by mutableStateOf<Boolean?>(null)
     var lastProtection by mutableIntStateOf(-1)
+    var mode by mutableStateOf(GuardMode.OFF)
+    var modeDialog by mutableStateOf(false)
+    var releaseDialog by mutableStateOf(false)
+    var guardError by mutableStateOf("")
+    val guarded: Boolean get() = protection>=0 && protection and 4 != 0
     var splitEnabled by mutableStateOf(false)
     var splitBypass by mutableStateOf(false)
 }
@@ -105,7 +110,7 @@ class HomePrivacyState internal constructor() {
 fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:String):HomePrivacyState {
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("home_privacy_v1",Context.MODE_PRIVATE)}
-    val state=remember{HomePrivacyState().apply{consent=prefs.getBoolean("consent",false);lastProtection=prefs.getInt("last_protection",-1)}}
+    val state=remember{HomePrivacyState().apply{consent=prefs.getBoolean("consent",false);lastProtection=prefs.getInt("last_protection",-1);mode=SmartGuardPolicy.mode(context)}}
     val cm=remember(context){context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager}
     var network by remember{mutableStateOf<Network?>(null)}
     val running=status==Status.Started
@@ -129,6 +134,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
             state.originalAutomatic=snapshot?.automatic
             state.restoreNeeded=snapshot!=null&&!TimezoneSession.restored(context,snapshot)
             if(!state.restoreNeeded){state.restorePrompt=false;state.restoreDismissed=false}
+            state.mode=SmartGuardPolicy.mode(context)
             state.splitEnabled=io.nekohasekai.sfa.database.Settings.perAppProxyEnabled
             val mode=io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyMode()
             state.splitBypass=state.splitEnabled&&(mode==io.nekohasekai.sfa.database.Settings.PER_APP_PROXY_INCLUDE||io.nekohasekai.sfa.database.Settings.getEffectivePerAppProxyList().isNotEmpty())
@@ -182,17 +188,27 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
     // A missing service or unsupported API is Unknown, never guessed Off.
     DisposableEffect(context,visible,status,state.refresh){
         state.protection=-1
-        if(!visible||!running||Build.VERSION.SDK_INT<29)return@DisposableEffect onDispose{}
+        if(!visible||Build.VERSION.SDK_INT<29||status==Status.Starting||status==Status.Stopping)return@DisposableEffect onDispose{}
         val connection=object:ServiceConnection{
             override fun onServiceConnected(name:ComponentName,binder:IBinder){
                 state.protection=runCatching{IService.Stub.asInterface(binder).protectionFlags}.getOrDefault(-1)
-                if(state.protection>=0){state.lastProtection=state.protection;prefs.edit().putInt("last_protection",state.protection).apply()}
+                if(state.protection>=0){state.lastProtection=state.protection;prefs.edit().putInt("last_protection",state.protection and 3).apply()}
             }
             override fun onServiceDisconnected(name:ComponentName){state.protection=-1}
         }
         val bound=runCatching{context.bindService(Intent(context,VPNService::class.java).setAction(Action.SERVICE),connection,0)}.getOrDefault(false)
         onDispose{if(bound)runCatching{context.unbindService(connection)}}
     }
+    if(state.modeDialog)AlertDialog(onDismissRequest={state.modeDialog=false},title={Text("Kill Switch mode")},text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+        GuardMode.values().forEach{m->Row(verticalAlignment=Alignment.CenterVertically){RadioButton(selected=state.mode==m,onClick={
+            if(state.guarded){state.guardError="Release the local guard before changing modes."}else{
+                runCatching{SmartGuardPolicy.save(context,m)}.onSuccess{state.mode=m;state.modeDialog=false;state.guardError="";if(m==GuardMode.STRICT)context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))}.onFailure{state.guardError="Could not save mode"}
+            }
+        });Column{Text(m.name,fontWeight=FontWeight.Bold);Text(when(m){GuardMode.OFF->"Ordinary disconnect; no local protection.";GuardMode.SMART->"Keep a local drop-only VPN on disconnect. System lockdown must be off for bypass apps.";GuardMode.STRICT->"Manage Android always-on and lockdown manually; excluded apps may be blocked."},style=MaterialTheme.typography.bodySmall)}}}
+        Text("Smart is not guaranteed after force-stop, process death, revocation, reboot or during tunnel replacement. Use Android lockdown for system-enforced protection.",style=MaterialTheme.typography.bodySmall)
+        if(state.guardError.isNotBlank())Text(state.guardError,color=MaterialTheme.colorScheme.error)
+    }},confirmButton={TextButton(onClick={state.modeDialog=false}){Text("Close")}})
+    if(state.releaseDialog)AlertDialog(onDismissRequest={state.releaseDialog=false},title={Text("Release local guard?")},text={Text("VPN server is disconnected. Releasing the guard can allow all apps to use your real IP. Android lockdown, if enabled, is not changed.")},confirmButton={TextButton(onClick={state.releaseDialog=false;SmartGuardPolicy.release(context);state.refresh++}){Text("Release")}},dismissButton={TextButton(onClick={state.releaseDialog=false}){Text("Keep protection")}})
     if(state.restorePrompt&&visible&&status==Status.Stopped)AlertDialog(onDismissRequest={state.restorePrompt=false;state.restoreDismissed=true},
         title={Text("Restore original timezone")},
         text={Text("Before VPN: ${state.originalZone}\nAutomatic timezone before VPN: ${when(state.originalAutomatic){1->"On";0->"Off";else->"Unknown"}}\nCurrent: ${state.deviceZone}\nOpen Android settings and restore the previous timezone and automatic setting. SecureTunnel will check again when you return.")},
@@ -241,11 +257,15 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             HorizontalDivider()
             val flags=state.protection
             Text("Always-on VPN: "+if(flags<0)"Unknown" else if(flags and 1!=0)"On" else "Off")
-            Text("Kill switch: "+if(flags<0)"Unknown" else if(flags and 2!=0)"On" else "Off",
+            Row(verticalAlignment=Alignment.CenterVertically){Text("Mode: ${state.mode.name}",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));TextButton(onClick={state.modeDialog=true}){Text("Change")}}
+            if(state.guarded){Text("Smart guard active — local blocking, no VPN server",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold);TextButton(onClick={state.releaseDialog=true}){Text("Release local guard")}}
+            else if(state.mode==GuardMode.SMART&&!running)Text("Smart guard not confirmed. Connect first to arm it.",color=MaterialTheme.colorScheme.error)
+            else if(state.mode==GuardMode.SMART&&running)Text("Smart mode armed for disconnect",style=MaterialTheme.typography.bodySmall)
+            Text("System Kill Switch: "+if(flags<0)"Unknown" else if(flags and 2!=0)"On" else "Off",
                 color=if(flags>=0&&flags and 2==0)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
-            if(flags<0)Text("Current protection cannot be read while disconnected. Last observed lockdown: ${if(state.lastProtection<0)"Unknown" else if(state.lastProtection and 2!=0)"On" else "Off"}",style=MaterialTheme.typography.bodySmall)
+            if(flags<0)Text("Current protection not confirmed. Last observed lockdown: ${if(state.lastProtection<0)"Unknown" else if(state.lastProtection and 2!=0)"On" else "Off"}",style=MaterialTheme.typography.bodySmall)
             Text("Underlying network: ${state.physicalNetwork}")
-            if(!running&&state.physicalOnline==true)Text("VPN disconnected while a network is present. Keep Android lockdown enabled if you require no direct Internet.",color=MaterialTheme.colorScheme.error)
+            if(!running&&!state.guarded&&state.physicalOnline==true)Text("VPN disconnected while a network is present. Keep Android lockdown enabled if you require no direct Internet.",color=MaterialTheme.colorScheme.error)
             if(!running&&state.physicalOnline==false)Text("No physical network detected. Lockdown settings remain unchanged for protection when Internet returns.",style=MaterialTheme.typography.bodySmall)
             if(state.splitBypass&&(flags>=0&&flags and 2!=0||flags<0&&state.lastProtection>=0&&state.lastProtection and 2!=0))Text("Split tunneling conflict: Android lockdown can block all excluded apps. Check system VPN settings. Turning lockdown off allows unprotected traffic when the tunnel stops.",color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)
             TextButton(onClick={context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS))}){Text("Manage Kill Switch")}

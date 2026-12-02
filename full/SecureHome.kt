@@ -310,9 +310,9 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
-                        Text(when(st){Status.Started->"Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->"Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                        Text(when(st){Status.Started->"Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
-                    Text(if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
