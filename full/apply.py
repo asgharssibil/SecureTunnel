@@ -156,3 +156,16 @@ old = "val content = File(profile.typed.path).readText()"
 assert s.count(old) == 2, "energy policy service start/reload anchors"
 s = s.replace(old, "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, File(profile.typed.path).readText())")
 box_service.write_text(s)
+
+# v0.8: Home exit audit and authoritative VPN protection status via private service binder.
+shutil.copy2(overlay / "HomePrivacy.kt", dest / "HomePrivacy.kt")
+aidl = app / "src/main/aidl/io/nekohasekai/sfa/aidl/IService.aidl"
+replace(aidl, "int getStatus();", "int getStatus();\\n  int getProtectionFlags();".replace("\\n","\n"))
+binder = base / "bg/ServiceBinder.kt"
+replace(binder, "class ServiceBinder(private val status: MutableLiveData<Status>)", "class ServiceBinder(private val status: MutableLiveData<Status>, private val protection: () -> Int = { -1 })")
+replace(binder, "    override fun getStatus(): Int", "    override fun getProtectionFlags(): Int = protection()\n\n    override fun getStatus(): Int")
+replace(box_service, "private val binder = ServiceBinder(status)", """private val binder = ServiceBinder(status) {
+        if (android.os.Build.VERSION.SDK_INT >= 29 && service is android.net.VpnService) {
+            runCatching { (if (service.isAlwaysOn) 1 else 0) or (if (service.isLockdownEnabled) 2 else 0) }.getOrDefault(-1)
+        } else -1
+    }""")

@@ -239,6 +239,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     }
     val allowMotion=running&&foreground&&resumed&&interactive&&!systemSaver&&energyMode!=EnergyMode.SAVER&&!showProxies&&!showProfiles&&!showAdd&&!showEnergy
     val frameInterval=if(energyMode==EnergyMode.PERFORMANCE)40L else 80L
+    val privacy=rememberHomePrivacy(status,foreground&&resumed&&interactive,ui.selectedProfileId,chosen+"|"+actual)
     LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
@@ -315,6 +316,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
                 }
             }
         }
+        item { HomePrivacyCard(privacy,running,chosen=="Balance • Round robin") }
         item {
             ElevatedCard(onClick={showProxies=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {

@@ -26,3 +26,6 @@ Connected Home has a breathing ring and orbiting arcs. Smart mode draws at about
 
 ### v0.7.2
 Split Tunneling no longer discards packages solely because INTERNET permission metadata is missing or the package is disabled; search matches all visible packages including system apps and normalizes Persian/Arabic letter variants and spacing. Refresh reloads the local list. Android user/profile package visibility still applies. Privacy includes a system Date & time settings shortcut; no system clock, timezone, GPS or app VPN detection is spoofed. Direct routing does not guarantee an app cannot detect an active system VPN. Device tests required.
+
+### v0.8.0
+Home Privacy & VPN protection displays local timezone and location setting, sampled exit IP/country/city/timezone after explicit opt-in, mismatch alert, saved home timezone and Android date/location/VPN settings shortcuts. Exit lookup is foreground-only, event-driven, bound to active VPN network with no direct fallback (custom routing may still send directly); Balance may vary per flow. Actual Android always-on and lockdown flags are queried via the local VPN service binder on API 29+; unknown when unavailable. No system time or timezone changes, no GPS collection, no privilege elevation. Device testing remains necessary.
