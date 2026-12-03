@@ -510,4 +510,8 @@ replace(box_service, "                    SmartGuardPolicy.RELEASE -> {", """   
                     SmartGuardPolicy.RELEASE -> {""")
 replace(box_service, "                    addAction(SmartGuardPolicy.RELEASE)", "                    addAction(SmartGuardPolicy.RELEASE)\n                    addAction(SmartGuardPolicy.HANDOFF)")
 # Older imported IPv4-only generated configs receive the same DNS-family repair on reload/start.
-replace(box_service, "val content = File(profile.typed.path).readText()", "val content = io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText())")
+s = box_service.read_text()
+old = "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, File(profile.typed.path).readText())"
+assert s.count(old) == 2, "runtime DNS policy start/reload anchors"
+s = s.replace(old, "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText()))")
+box_service.write_text(s)
