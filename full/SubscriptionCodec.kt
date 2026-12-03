@@ -92,10 +92,20 @@ object SubscriptionCodec {
     fun parseBody(raw:String): Result {
         require(raw.length<=8_000_000)
         var s=raw.trim().removePrefix("\uFEFF").trim()
+        // Native WireGuard/Amnezia files or an individual encoded client export.
+        val multi=s.lineSequence().count{it.contains("://")}>1
+        if(!multi)WireConfig.parse(s)?.let{return generate(it,0)}
         if(!s.startsWith("{")&&!s.startsWith("[")&&!s.contains("://")) s=decoded(s).trim().removePrefix("\uFEFF").trim()
+        if(s.lineSequence().count{it.contains("://")}<=1)WireConfig.parse(s)?.let{return generate(it,0)}
         if(s.startsWith("{") || s.startsWith("[")) {
             val j=JSONTokener(s).nextValue()
             if(j is JSONObject) {
+                val endpoints=j.optJSONArray("endpoints")
+                if(endpoints!=null&&endpoints.length()>0){
+                    val a=j.optJSONArray("outbounds")?:JSONArray()
+                    val count=endpoints.length()+(0 until a.length()).count{a.optJSONObject(it)?.optString("type") !in listOf("selector","urltest","direct","block","dns","")}
+                    return Result(j.toString(),count,0,false)
+                }
                 val a=j.optJSONArray("outbounds") ?: run {
                     require(j.optString("type") in listOf("vless","vmess","trojan","shadowsocks","hysteria2"))
                     return generate(listOf(j.optString("tag","Server") to j),0)
@@ -113,23 +123,37 @@ object SubscriptionCodec {
         }
         val lines=s.lineSequence().map{it.trim()}.filter{it.isNotBlank()&&!it.startsWith("#")}.distinct().toList()
         require(lines.size<=1500)
-        val nodes=lines.mapNotNull{runCatching{parse(it)}.getOrNull()}
+        val parsed=lines.map{runCatching{WireConfig.parse(it)?:listOf(parse(it))}.getOrNull()}
+        val nodes=parsed.filterNotNull().flatten()
         require(nodes.isNotEmpty()){ "No supported configurations" }
-        return generate(nodes,lines.size-nodes.size)
+        return generate(nodes,parsed.count{it==null})
     }
     private fun generate(nodes:List<Pair<String,JSONObject>>,skipped:Int): Result {
         val tags=mutableListOf<String>()
         val out=JSONArray()
+        val endpoints=JSONArray()
+        val dnsLists=mutableSetOf<String>()
         nodes.forEachIndexed{i,(name,config)->
             val tag=(name.replace(Regex("[\\p{Cntrl}]")," ").take(70).ifBlank{"Server"})+" #"+(i+1)
-            config.put("tag",tag); tags.add(tag); out.put(config)
+            config.put("tag",tag); tags.add(tag)
+            if(config.optString("type")=="wireguard"){
+                config.optJSONArray("_secure_dns")?.let{dnsLists.add(it.toString())}
+                config.remove("_secure_dns");endpoints.put(config)
+            }else out.put(config)
         }
         out.put(JSONObject().put("type","urltest").put("tag","Auto • Best server").put("outbounds",list(tags)).put("url","https://www.gstatic.com/generate_204").put("interval","3m").put("tolerance",50))
         out.put(JSONObject().put("type","urltest").put("tag","Balance • Round robin").put("outbounds",list(tags)).put("url","https://www.gstatic.com/generate_204").put("interval","3m").put("strategy","round-robin"))
         out.put(JSONObject().put("type","selector").put("tag","Select server").put("outbounds",list(listOf("Auto • Best server","Balance • Round robin")+tags)).put("default","Auto • Best server").put("interrupt_exist_connections",true))
         val tun=JSONObject().put("type","tun").put("tag","tun-in").put("address",list(listOf("172.19.0.1/30","fdfe:dcba:9876::1/126"))).put("auto_route",true).put("strict_route",true).put("stack","mixed")
-        val dns=JSONObject().put("servers",JSONArray().put(JSONObject().put("type","local").put("tag","bootstrap")).put(JSONObject().put("type","https").put("tag","remote").put("server","1.1.1.1").put("detour","Select server"))).put("final","remote")
+        require(dnsLists.size<=1){"Import WireGuard profiles with different DNS servers separately"}
+        require(dnsLists.isEmpty()||endpoints.length()==nodes.size){"Import profiles with private DNS separately from proxy subscriptions"}
+        val dnsServers=JSONArray().put(JSONObject().put("type","local").put("tag","bootstrap"))
+        val custom=dnsLists.firstOrNull()?.let{JSONArray(it)}
+        if(custom!=null&&custom.length()>0){
+            for(i in 0 until custom.length())dnsServers.put(JSONObject().put("type","udp").put("tag",if(i==0)"remote" else "remote-"+i).put("server",custom.getString(i)).put("detour","Select server"))
+        }else dnsServers.put(JSONObject().put("type","https").put("tag","remote").put("server","1.1.1.1").put("detour","Select server"))
+        val dns=JSONObject().put("servers",dnsServers).put("final","remote")
         val route=JSONObject().put("auto_detect_interface",true).put("default_domain_resolver","bootstrap").put("rules",JSONArray().put(JSONObject().put("action","sniff")).put(JSONObject().put("protocol","dns").put("action","hijack-dns"))).put("final","Select server")
-        return Result(JSONObject().put("log",JSONObject().put("level","warn")).put("dns",dns).put("inbounds",JSONArray().put(tun)).put("outbounds",out).put("route",route).toString(2),nodes.size,skipped,true)
+        return Result(JSONObject().put("log",JSONObject().put("level","warn")).put("dns",dns).put("inbounds",JSONArray().put(tun)).put("outbounds",out).apply{if(endpoints.length()>0)put("endpoints",endpoints)}.put("route",route).toString(2),nodes.size,skipped,true)
     }
 }

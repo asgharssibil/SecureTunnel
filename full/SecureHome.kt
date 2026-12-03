@@ -70,7 +70,7 @@ private fun displayTag(tag:String):String = when(tag) {
 }
 
 private fun protocol(o:JSONObject):String {
-    val type=o.optString("type").uppercase()
+    val type=if(o.optString("type")=="wireguard"&&o.has("amnezia"))"AMNEZIAWG" else o.optString("type").uppercase()
     val transport=o.optJSONObject("transport")?.optString("type")?.uppercase().orEmpty()
     val tls=o.optJSONObject("tls")
     val sec=if(tls?.optJSONObject("reality")?.optBoolean("enabled")==true) "REALITY" else if(tls?.optBoolean("enabled")==true) "TLS" else ""
@@ -103,7 +103,8 @@ private suspend fun localProxies(id:Long, upgrade:Boolean):LocalProxies=withCont
             try {stream.write(text.toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)} catch(e:Exception){atomic.failWrite(stream);throw e}
         }
     }
-    val finalMap=(0 until arr.length()).mapNotNull{arr.optJSONObject(it)}.associateBy{it.optString("tag")}
+    val eps=config.optJSONArray("endpoints")?:JSONArray()
+    val finalMap=((0 until arr.length()).mapNotNull{arr.optJSONObject(it)}+(0 until eps.length()).mapNotNull{eps.optJSONObject(it)}).associateBy{it.optString("tag")}
     val members=selector.optJSONArray("outbounds") ?: return@withContext LocalProxies()
     val rows=(0 until members.length()).map{ i ->
         val tag=members.getString(i)

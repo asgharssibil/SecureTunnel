@@ -41,10 +41,10 @@ class SubscriptionActivity:ComponentActivity(){
     private val picker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null) runTask{
             input=withContext(Dispatchers.IO){
-                contentResolver.openInputStream(uri)?.bufferedReader()?.use{reader->
-                    val out=StringBuilder();val b=CharArray(8192)
-                    while(true){val n=reader.read(b);if(n<0)break;out.append(b,0,n);require(out.length<=8_000_000)}
-                    out.toString()
+                contentResolver.openInputStream(uri)?.use{reader->
+                    val out=java.io.ByteArrayOutputStream();val b=ByteArray(8192)
+                    while(true){val n=reader.read(b);if(n<0)break;require(out.size()+n<=8_000_000);out.write(b,0,n)}
+                    WireConfig.fileText(out.toByteArray())
                 }?:error("Empty file")
             }
             message="File loaded. Tap Import."
@@ -61,7 +61,7 @@ class SubscriptionActivity:ComponentActivity(){
         if(busy)return
         busy=true;message=""
         lifecycleScope.launch{
-            try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Operation failed. Check the subscription format, connection or supported options."}
+            try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Import or update failed. For Amnezia, export a native client .conf or a compatible vpn:// key; administrator/API exports and unsupported options are not imported."}
             finally{busy=false;data=store.list()}
         }
     }
@@ -84,19 +84,19 @@ class SubscriptionActivity:ComponentActivity(){
                 item{
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-                            Text("Add subscription",style=MaterialTheme.typography.titleLarge)
+                            Text("Add VPN profile",style=MaterialTheme.typography.titleLarge)
                             OutlinedTextField(name,{name=it},label={Text("Name (optional, detected automatically)")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy)
-                            OutlinedTextField(input,{input=it},label={Text("HTTPS URL / config / Base64 / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
+                            OutlinedTextField(input,{input=it},label={Text("Subscription / vpn:// / WireGuard / Amnezia / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 OutlinedButton(enabled=!busy,onClick={
                                     val cb=getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                     input=cb.primaryClip?.getItemAt(0)?.coerceToText(this@SubscriptionActivity)?.toString().orEmpty()
                                 }){Text("Paste")}
                                 OutlinedButton(enabled=!busy,onClick={scan=true}){Text("QR")}
-                                OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("text/*","application/json","application/octet-stream"))}){Text("File")}
+                                OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("*/*"))}){Text("File")}
                             }
                             Button(onClick={importNow()},enabled=!busy&&input.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Import & validate")}
-                            Text("HTTPS subscriptions refresh daily when auto-update is enabled. URLs stay in private app storage. Unsupported options are reported.",style=MaterialTheme.typography.bodySmall)
+                            Text("Paste a client key, scan a QR, or import .conf / .vpn / JSON. AmneziaWG uses its native engine; client exports only. No administrator provisioning. Private keys remain in app storage.",style=MaterialTheme.typography.bodySmall)
                         }
                     }
                 }

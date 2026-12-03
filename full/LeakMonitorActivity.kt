@@ -60,10 +60,11 @@ class LeakMonitorActivity:ComponentActivity(){
     private var physicalCallback:ConnectivityManager.NetworkCallback?=null
     private val store by lazy{AtomicFile(File(filesDir,"secure-leak-history.json"))}
     private fun dp(v:Int)=(v*resources.displayMetrics.density).toInt()
-    private fun txt(s:String,size:Float=15f)=TextView(this).apply{text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,dp(5),0,dp(5))}
+    private fun txt(s:String,size:Float=15f)=TextView(this).apply{text=s;textSize=size;setTextColor(SecureAppearance.foreground(this@LeakMonitorActivity));setPadding(0,dp(5),0,dp(5))}
     override fun onCreate(savedInstanceState:Bundle?){
+        setTheme(if(SecureAppearance.isDark(this))android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
-        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(24),dp(18),dp(24));setBackgroundColor(Color.rgb(17,28,45))}
+        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(24),dp(18),dp(24));setBackgroundColor(SecureAppearance.background(this@LeakMonitorActivity))}
         setContentView(ScrollView(this).apply{addView(root)})
         root.addView(txt("Live Leak Monitor",26f))
         root.addView(txt("60-second opt-in test. Ordinary app sockets, not bound to VPN or direct network. IPv4 and IPv6 sampled independently; switch Wi-Fi/mobile using Quick Settings. Close sensitive apps first."))
@@ -238,12 +239,12 @@ class LeakMonitorActivity:ComponentActivity(){
         runCatching{
             val manager=getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(NotificationChannel("secure_leak","Leak Monitor",NotificationManager.IMPORTANCE_HIGH))
-            manager.notify(719,NotificationCompat.Builder(this,"secure_leak").setSmallIcon(android.R.drawable.ic_dialog_alert).setContentTitle("SecureTunnel leak test").setContentText(message).setAutoCancel(true).build())
+            manager.notify(719,NotificationCompat.Builder(this,"secure_leak").setSmallIcon(io.nekohasekai.sfa.R.drawable.ic_menu).setContentTitle("SecureTunnel leak test").setContentText(message).setAutoCancel(true).build())
         }
     }
     private fun render(){
         report.text="Requests: "+samples+" | No response: "+failures+"\nDirect IP matches: "+leaks+" | Unexpected samples: "+changes+"\nNetwork changes: "+switches+"\n"+(if(running)"Testing…" else "Test stopped")+"\nIPv4 responses: "+(answered["IPv4"]?:0)+" | IPv6 responses: "+(answered["IPv6"]?:0)+"\n"+(if(leaks>0)"Known direct IP matched" else if(changes>0)"Unexpected samples: investigate" else if(listOf("IPv4","IPv6").any{(answered[it]?:0)==0||it !in direct})"Inconclusive: missing responses or direct IP references" else "No direct matches in sampled traffic; not proof of no leaks")
-        report.setTextColor(if(leaks>0)Color.rgb(255,120,120)else if(changes>0)Color.rgb(255,204,110)else Color.WHITE)
+        report.setTextColor(if(leaks>0)Color.rgb(255,120,120)else if(changes>0)Color.rgb(177,115,0)else SecureAppearance.foreground(this))
         log.text=events.takeLast(22).joinToString("\n"){e->"+"+e.ms+"ms  "+e.kind+"  "+e.detail}
     }
     private fun finishTest(reason:String){
@@ -298,7 +299,7 @@ class ProtectionReminderWorker(c:Context,p:WorkerParameters):CoroutineWorker(c,p
             if(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED){
                 val manager=c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(NotificationChannel("secure_protection_reminder","VPN protection reminders",NotificationManager.IMPORTANCE_HIGH))
-                manager.notify(720,NotificationCompat.Builder(c,"secure_protection_reminder").setSmallIcon(android.R.drawable.ic_dialog_alert)
+                manager.notify(720,NotificationCompat.Builder(c,"secure_protection_reminder").setSmallIcon(io.nekohasekai.sfa.R.drawable.ic_menu)
                     .setContentTitle("VPN transport not detected").setContentText("Check SecureTunnel. This is a local status check, not a leak result.").setAutoCancel(true).build())
             }
         }

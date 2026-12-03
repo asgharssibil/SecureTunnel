@@ -46,10 +46,10 @@ import java.util.Locale
 import java.util.TimeZone
 
 class PrivacyActivity : ComponentActivity() {
-    private val navy = Color.rgb(11,18,32)
-    private val panel = Color.rgb(22,34,53)
-    private val mint = Color.rgb(97,230,192)
-    private val muted = Color.rgb(167,185,208)
+    private val navy get() = SecureAppearance.background(this)
+    private val panel get() = SecureAppearance.panel(this)
+    private val mint get() = if(SecureAppearance.isDark(this))Color.rgb(97,230,192) else Color.rgb(0,113,88)
+    private val muted get() = if(SecureAppearance.isDark(this))Color.rgb(167,185,208) else Color.rgb(71,90,110)
     private lateinit var root: LinearLayout
     private lateinit var result: TextView
     private lateinit var status: TextView
@@ -61,7 +61,7 @@ class PrivacyActivity : ComponentActivity() {
     private fun shape(color: Int, radius: Int = 20) = GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radius).toFloat()
     }
-    private fun text(s: String, size: Float, color: Int = Color.WHITE) = TextView(this).apply {
+    private fun text(s: String, size: Float, color: Int = SecureAppearance.foreground(this@PrivacyActivity)) = TextView(this).apply {
         text = s; textSize = size; setTextColor(color); setPadding(0,dp(5),0,dp(5))
     }
     private fun card(): LinearLayout = LinearLayout(this).apply {
@@ -72,7 +72,7 @@ class PrivacyActivity : ComponentActivity() {
     private fun action(parent: LinearLayout, title: String, subtitle: String, f: () -> Unit) {
         val b = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(12),dp(10),dp(12),dp(10))
-            background = shape(Color.rgb(30,48,70),12); isClickable = true; isFocusable = true
+            background = shape(SecureAppearance.panel(this@PrivacyActivity),12); isClickable = true; isFocusable = true
             addView(text(title,16f,mint).apply { setTypeface(null,Typeface.BOLD) })
             addView(text(subtitle,12f,muted))
             setOnClickListener {
@@ -85,6 +85,7 @@ class PrivacyActivity : ComponentActivity() {
         parent.addView(b, LinearLayout.LayoutParams(-1,-2).apply { topMargin = dp(8) })
     }
     override fun onCreate(savedInstanceState: Bundle?) {
+        setTheme(if(SecureAppearance.isDark(this))android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(savedInstanceState)
         dashboard()
     }
@@ -204,7 +205,7 @@ class PrivacyActivity : ComponentActivity() {
     private fun importDialog() {
         val entry=EditText(this).apply {
             hint="vless://… or sing-box JSON"; minLines=4; maxLines=8
-            setTextColor(Color.WHITE); setHintTextColor(muted)
+            setTextColor(SecureAppearance.foreground(this@PrivacyActivity)); setHintTextColor(muted)
             inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
         AlertDialog.Builder(this).setTitle("Import and validate profile").setView(entry).setNegativeButton("Cancel",null).setPositiveButton("Import") { _,_ ->
@@ -264,7 +265,7 @@ class PrivacyActivity : ComponentActivity() {
     private fun browser() {
         pulse?.cancel()
         val container=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL; setBackgroundColor(navy); fitsSystemWindows=true }
-        val bar=EditText(this).apply { hint="HTTPS URL or search"; setSingleLine(); setTextColor(Color.WHITE); setHintTextColor(muted) }
+        val bar=EditText(this).apply { hint="HTTPS URL or search"; setSingleLine(); setTextColor(SecureAppearance.foreground(this@PrivacyActivity)); setHintTextColor(muted) }
         val w=WebView(this); web=w
         w.settings.apply { javaScriptEnabled=true; domStorageEnabled=false; cacheMode=WebSettings.LOAD_NO_CACHE; mixedContentMode=WebSettings.MIXED_CONTENT_NEVER_ALLOW; allowFileAccess=false; allowContentAccess=false; setGeolocationEnabled(false); javaScriptCanOpenWindowsAutomatically=false }
         CookieManager.getInstance().setAcceptCookie(false); CookieManager.getInstance().setAcceptThirdPartyCookies(w,false)

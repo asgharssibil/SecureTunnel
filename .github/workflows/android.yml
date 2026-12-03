@@ -34,6 +34,13 @@ jobs:
           python3 overlay/full/apply.py core/clients/android
           python3 overlay/full/apply_core.py core
           gofmt -w core/option/group.go core/protocol/group/urltest.go core/route/route.go
+      - name: Fetch pinned AmneziaWG native source
+        run: |
+          git init core/secure-awg
+          git -C core/secure-awg remote add origin https://github.com/amnezia-vpn/amneziawg-go.git
+          git -C core/secure-awg fetch --depth 1 origin 08fe3d33bbb116be09a6183d02609311b8b0c9e8
+          git -C core/secure-awg checkout --detach FETCH_HEAD
+          test "$(git -C core/secure-awg rev-parse HEAD)" = 08fe3d33bbb116be09a6183d02609311b8b0c9e8
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.11'
@@ -51,7 +58,11 @@ jobs:
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
+          go mod edit -require=github.com/amnezia-vpn/amneziawg-go/v3@v3.0.0 -replace=github.com/amnezia-vpn/amneziawg-go/v3=./secure-awg
+          go get github.com/amnezia-vpn/amneziawg-go/v3/device@v3.0.0
+          gofmt -w option/wireguard.go protocol/wireguard/endpoint.go transport/wireguard/*.go
           go test ./protocol/group ./route ./option
+          go test -tags with_gvisor,with_wireguard ./transport/wireguard ./protocol/wireguard
           make lib_install
           export PATH="$PATH:$(go env GOPATH)/bin"
           go run ./cmd/internal/build_libbox -target android -platform android/arm64

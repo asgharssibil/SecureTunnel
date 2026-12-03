@@ -48,3 +48,74 @@ replace(route, "\t\toutbound = group.Selected(network)", """\t\tif balance, ok :
         } else {
             outbound = group.Selected(network)
         }""")
+
+
+# v0.12: a second, pinned native AmneziaWG engine behind the same sing-box endpoint.
+import shutil
+overlay = Path(__file__).parent
+wg = root / "transport/wireguard"
+shutil.copy2(overlay / "secure_awg.go", wg / "secure_awg.go")
+shutil.copy2(overlay / "secure_awg_test.go", wg / "secure_awg_test.go")
+replace("option/wireguard.go", "type WireGuardEndpointOptions struct {", 'type WireGuardEndpointOptions struct {\n\tAmnezia map[string]string '+chr(96)+'json:"amnezia,omitempty"'+chr(96))
+replace("transport/wireguard/endpoint_options.go", "type EndpointOptions struct {", "type EndpointOptions struct {\n\tAmnezia map[string]string")
+replace("protocol/wireguard/endpoint.go", "Context:         ctx,", "Context:         ctx,\n\t\tAmnezia: options.Amnezia,")
+replace("protocol/wireguard/endpoint.go", "return w.endpoint.Lookup(address) != nil", "return w.endpoint.HasPeer(address)")
+ep="transport/wireguard/endpoint.go"
+replace(ep, "type Endpoint struct {", "type Endpoint struct {\n\tawg *awgSession")
+replace(ep, "func NewEndpoint(options EndpointOptions) (*Endpoint, error) {", """func NewEndpoint(options EndpointOptions) (*Endpoint, error) {
+    if options.Amnezia != nil {
+        if _,err:=amneziaLines(options.Amnezia);err!=nil{return nil,err}
+        if options.System||options.ListenPort!=0{return nil,E.New("Amnezia userspace client requires automatic listen port")}
+    }""")
+replace(ep, "\tvar bind conn.Bind", "\tif e.options.Amnezia != nil {return e.startAmnezia()}\n\tvar bind conn.Bind")
+replace(ep, 'return E.Cause(err, "setup wireguard: \\n", ipcConf.String())', 'return E.New("WireGuard configuration rejected")')
+replace(ep, "\tif e.device != nil {\n\t\te.device.Down()", "\tif e.awg != nil {e.awg.device.Close();e.awg=nil;return nil}\n\tif e.device != nil {\n\t\te.device.Down()")
+replace(ep, "func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {", """func (e *Endpoint) HasPeer(address netip.Addr) bool {
+    if e.awg!=nil{
+        for _,p:=range e.allowedAddress{if p.Contains(address){return true}}
+        return false
+    }
+    return e.Lookup(address)!=nil
+}
+
+func (e *Endpoint) Lookup(address netip.Addr) *device.Peer {""")
+replace(ep, "func (e *Endpoint) BindUpdate() error {\n", "func (e *Endpoint) BindUpdate() error {\n\tif e.awg!=nil{return e.awg.device.BindUpdate()}\n")
+replace(ep, "\tif e.device == nil {\n\t\treturn\n\t}\n\tif e.pause.IsNetworkPaused()", """    if e.awg!=nil{
+        if e.pause.IsNetworkPaused(){_ = e.awg.device.Down()}else{_ = e.awg.device.Up()}
+        return
+    }
+    if e.device == nil {
+        return
+    }
+    if e.pause.IsNetworkPaused()""")
+# Raw headers must never be zeroed by the existing WireGuard reserved-byte handling.
+bind="transport/wireguard/client_bind.go"
+replace(bind, "type ClientBind struct {", "type ClientBind struct {\n\trawHeaders bool")
+replace(bind, "if n > 3 {", "if n > 3 && !c.rawHeaders {")
+replace(bind, "if len(buf) > 3 {", "if len(buf) > 3 && !c.rawHeaders {")
+# The native packet-port fast path feeds the Amnezia device's ordinary TUN reader.
+stack="transport/wireguard/device_stack.go"
+replace(stack, "type stackDevice struct {", "type stackDevice struct {\n\tawgOutbound chan []byte")
+replace(stack, "packetOutbound: make(chan *buf.Buffer, 256),", "packetOutbound: make(chan *buf.Buffer, 256),\n\t\tawgOutbound: make(chan []byte, 128),")
+replace(stack, "case packet := <-w.packetOutbound:", """case packet := <-w.awgOutbound:
+        if len(bufs)==0||offset<0||offset>len(bufs[0])||len(packet)>len(bufs[0])-offset{return 0,nil}
+        sizes[0]=copy(bufs[0][offset:],packet)
+        return 1,nil
+    case packet := <-w.packetOutbound:""")
+replace(stack, "func (w *stackDevice) Write(bufs [][]byte, offset int)", """func (w *stackDevice) queueAmnezia(packet []byte) error {
+    select {case <-w.done:return os.ErrClosed;default:}
+    select{
+        case <-w.done:return os.ErrClosed
+        case w.awgOutbound<-append([]byte(nil),packet...):return nil
+        default:return E.New("Amnezia packet queue full")
+    }
+}
+
+func (w *stackDevice) Write(bufs [][]byte, offset int)""")
+replace("transport/wireguard/port.go", "func (e *Endpoint) WritePackets(packets [][]byte) error {", """func (e *Endpoint) WritePackets(packets [][]byte) error {
+    if e.awg!=nil{
+        q,ok:=e.tunDevice.(interface{queueAmnezia([]byte) error})
+        if !ok{return E.New("Amnezia packet port unavailable")}
+        for _,p:=range packets{if len(p)>0{if err:=q.queueAmnezia(p);err!=nil{return err}}}
+        return nil
+    }""")

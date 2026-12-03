@@ -441,3 +441,15 @@ replace(manifest, "        <service\n            android:name=\".bg.TileService\
         <service
             android:name=".bg.TileService" """.rstrip())
 replace(manifest, '<uses-permission android:name="android.permission.INTERNET" />', '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
+
+
+# v0.12 unified brand, persisted appearance preference and native client importer.
+for name in ("SecureAppearance.kt","WireConfig.kt"):
+    shutil.copy2(overlay / name, dest / name)
+replace(theme, "darkTheme: Boolean = isSystemInDarkTheme(),", "darkTheme: Boolean = io.nekohasekai.sfa.secure.SecureAppearance.dark(),")
+settings_screen = base / "compose/screen/settings/AppSettingsScreen.kt"
+replace(settings_screen, "        // Info Card\n", "        io.nekohasekai.sfa.secure.SecureAppearance.Setting()\n        // Info Card\n")
+# Preserve upstream screen settings and update the app's branding references.
+import subprocess
+subprocess.run([sys.executable,str(overlay / "brand_icons.py"),str(app / "src/main/res")],check=True)
+replace(manifest, 'android:icon="@mipmap/ic_launcher"\n        android:label=', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"\n        android:label=')
