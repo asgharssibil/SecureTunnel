@@ -87,11 +87,8 @@ class SubscriptionActivity:ComponentActivity(){
         val item=store.add(name,input)
         input="";name=""
         imported=true
-        message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Choose the new profile on Home."
-        if(mode.isNotBlank()){
-            val result=store.select(item.id)
-            message="Imported ${item.count} servers · ${item.skipped} skipped. "+result
-        }
+        val result=store.select(item.id)
+        message="Imported ${item.count} servers · ${item.skipped} skipped. "+result
     }
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(){

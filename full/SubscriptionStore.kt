@@ -70,7 +70,7 @@ class SubscriptionStore(private val context:Context) {
         Libbox.checkConfig(result.config)
         val fragment=if(url.isNotEmpty()) cleanName(android.net.Uri.decode(raw.substringAfter("#",""))) else ""
         val title=cleanName(name).ifBlank { fetched.title.ifBlank { fragment.ifBlank { if(url.isNotEmpty()) URL(url).host else "Imported servers" } } }
-        val profile=when(val p=ProfileImportHandler(context).importJsonConfiguration(result.config,title)){
+        val profile=when(val p=ProfileImportHandler(context).importJsonConfiguration(result.config,title,andSelect=false)){
             is ProfileImportHandler.ImportResult.Success -> p.profile
             is ProfileImportHandler.ImportResult.Error -> error("Core rejected the imported profile")
         }

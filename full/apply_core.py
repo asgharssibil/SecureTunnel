@@ -127,3 +127,9 @@ replace(ep, "if e.awg != nil {e.awg.device.Close();e.awg=nil;return nil}", "if e
 # Native AWG receive loops must see net.ErrClosed on close, including during network rebind.
 replace(bind, "case <-c.done:\n\t\t\treturn\n\t\tdefault:", "case <-c.done:\n\t\t\tif c.rawHeaders {err=net.ErrClosed}\n\t\t\treturn\n\t\tdefault:")
 replace(bind, "case <-c.done:\n\t\tdefault:\n\t\t\tc.logger.Error(E.Cause(err, \"read packet\"))", "case <-c.done:\n\t\t\tif c.rawHeaders {err=net.ErrClosed}\n\t\tdefault:\n\t\t\tc.logger.Error(E.Cause(err, \"read packet\"))")
+
+# AWG uses its regular userspace TCP/UDP stack rather than the unverified
+# direct flow shortcut, preserving the configured local source address.
+replace("protocol/wireguard/endpoint.go", "\tstarted        atomic.Bool", "\tstarted        atomic.Bool\n\tsecureAmnezia bool")
+replace("protocol/wireguard/endpoint.go", "\t\tlocalAddresses: options.Address,", "\t\tlocalAddresses: options.Address,\n\t\tsecureAmnezia: options.Amnezia != nil,")
+replace("protocol/wireguard/endpoint.go", "func (w *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {\n", "func (w *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {\n\tif w.secureAmnezia {return adapter.PreMatchContinue}\n")

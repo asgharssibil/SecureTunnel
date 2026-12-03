@@ -515,3 +515,11 @@ old = "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, File(p
 assert s.count(old) == 2, "runtime DNS policy start/reload anchors"
 s = s.replace(old, "val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText()))")
 box_service.write_text(s)
+
+# Prevent the importer from changing the selected profile before the native service has reloaded.
+replace(handler, 'suspend fun importJsonConfiguration(jsonContent: String, profileName: String): ImportResult', 'suspend fun importJsonConfiguration(jsonContent: String, profileName: String, andSelect: Boolean = true): ImportResult')
+s = handler.read_text()
+start = s.index("suspend fun importJsonConfiguration(")
+before, after = s[:start], s[start:]
+assert "ProfileManager.create(profile, andSelect = true)" in after
+handler.write_text(before + after.replace("ProfileManager.create(profile, andSelect = true)", "ProfileManager.create(profile, andSelect = andSelect)", 1))
