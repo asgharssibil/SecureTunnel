@@ -392,3 +392,52 @@ replace(notifier, "    suspend fun start() {", """    fun showGuard() {
     }
 
     suspend fun start() {""")
+
+# v0.10: quick routing reads actual Android builder package lists rather than guessing.
+for name in ("QuickRouting.kt", "ChromeRouteTile.kt", "LeakMonitorActivity.kt"):
+    shutil.copy2(overlay / name, dest / name)
+replace(aidl, "int getProtectionFlags();", "int getProtectionFlags();\n  int getAppliedAppRoute(String packageName);")
+replace(binder, "private val protection: () -> Int = { -1 })", "private val protection: () -> Int = { -1 }, private val appRoute: (String) -> Int = { -1 })")
+replace(binder, "    override fun getProtectionFlags(): Int", "    override fun getAppliedAppRoute(packageName: String): Int = appRoute(packageName)\n\n    override fun getProtectionFlags(): Int")
+s = box_service.read_text()
+old = """    private val binder = ServiceBinder(status) {
+        val vpn = service as? android.net.VpnService"""
+new = """    private val binder = ServiceBinder(status, protection = {
+        val vpn = service as? android.net.VpnService"""
+assert old in s
+s = s.replace(old,new,1)
+old = """        } else -1
+    }
+    private val notification"""
+new = """        } else -1
+    }, appRoute = { pkg ->
+        if (status.value == Status.Started && !guardPaused) (service as? VPNService)?.appliedRoute(pkg) ?: -1 else -1
+    })
+    private val notification"""
+assert old in s
+box_service.write_text(s.replace(old,new,1))
+replace(vpn_service, "    var systemProxyAvailable = false", """    private data class AppRouteSnapshot(val allowed:Set<String>,val excluded:Set<String>,val autoRoute:Boolean)
+    @Volatile private var routeSnapshot: AppRouteSnapshot? = null
+    fun appliedRoute(pkg:String):Int {
+        val s=routeSnapshot ?: return -1
+        if (!s.autoRoute) return -1
+        return if (s.allowed.isNotEmpty()) { if(pkg in s.allowed) 1 else 0 }
+        else if(pkg in s.excluded) 0 else 1
+    }
+
+    var systemProxyAvailable = false""")
+replace(vpn_service, "        if (options.autoRoute) {", """        val appliedAllowed = mutableSetOf<String>()
+        val appliedExcluded = mutableSetOf<String>()
+        if (options.autoRoute) {""")
+replace(vpn_service, "                        builder.addAllowedApplication(nextPackage)", "                        builder.addAllowedApplication(nextPackage)\n                        appliedAllowed.add(nextPackage)")
+replace(vpn_service, "                        builder.addDisallowedApplication(nextPackage)", "                        builder.addDisallowedApplication(nextPackage)\n                        appliedExcluded.add(nextPackage)")
+replace(vpn_service, "        service.fileDescriptor = pfd\n        return pfd.fd", "        service.fileDescriptor = pfd\n        routeSnapshot = AppRouteSnapshot(appliedAllowed.toSet(), appliedExcluded.toSet(), options.autoRoute)\n        return pfd.fd")
+replace(manifest, "        <service\n            android:name=\".bg.TileService\"", """        <activity android:name=".secure.LeakMonitorActivity" android:exported="false" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <service android:name=".secure.ChromeRouteTile" android:exported="true" android:label="Chrome route"
+            android:icon="@drawable/ic_menu" android:permission="android.permission.BIND_QUICK_SETTINGS_TILE" tools:targetApi="n">
+            <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+            <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="true" />
+        </service>
+        <service
+            android:name=".bg.TileService" """.rstrip())
+replace(manifest, '<uses-permission android:name="android.permission.INTERNET" />', '<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />')
