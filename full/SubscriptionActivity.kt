@@ -30,6 +30,21 @@ import java.text.DateFormat
 import java.util.Date
 
 class SubscriptionActivity:ComponentActivity(){
+    companion object { const val EXTRA_IMPORT_MODE="secure_import_mode" }
+    private var mode=""
+    private var launchImport by mutableStateOf(false)
+    private var pendingPaste=false
+    private var imported by mutableStateOf(false)
+    private fun pasteInput(){
+        val cb=getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        val clip=cb.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+        if(clip.length<=8_000_000){input=clip;message=if(clip.isBlank())"Clipboard is empty. Paste or enter your configuration." else "Configuration loaded. Tap Import & validate."}
+        else message="Configuration exceeds the size limit."
+    }
+    override fun onWindowFocusChanged(hasFocus:Boolean){
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus&&pendingPaste){pendingPaste=false;pasteInput()}
+    }
     private lateinit var store:SubscriptionStore
     private var data by mutableStateOf<List<Subscription>>(emptyList())
     private var input by mutableStateOf("")
@@ -54,6 +69,9 @@ class SubscriptionActivity:ComponentActivity(){
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         store=SubscriptionStore(this);data=store.list()
+        mode=intent.getStringExtra(EXTRA_IMPORT_MODE).orEmpty().takeIf{it in listOf("link","paste","qr","file")}.orEmpty()
+        launchImport=savedInstanceState==null&&mode.isNotBlank()
+        pendingPaste=launchImport&&mode=="paste"
         setContent { Theme(dynamicColor=false){Screen()} }
     }
     override fun onResume(){super.onResume();if(::store.isInitialized&&!busy)data=store.list()}
@@ -68,16 +86,33 @@ class SubscriptionActivity:ComponentActivity(){
     private fun importNow()=runTask{
         val item=store.add(name,input)
         input="";name=""
-        message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Use Select to choose it in the VPN dashboard."
+        imported=true
+        message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Choose the new profile on Home."
+        if(mode.isNotBlank()&&!QuickRouting.serverRunning(this)){
+            store.select(item.id)
+            message="Imported ${item.count} servers · ${item.skipped} skipped. Profile selected. Return to Home to connect."
+        }
     }
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(){
-        Scaffold(topBar={TopAppBar(title={Text("Subscriptions")},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
+        LaunchedEffect(Unit){
+            if(launchImport){
+                launchImport=false
+                when(mode){
+                    "file"->picker.launch(arrayOf("*/*"))
+                    "qr"->scan=true
+                }
+            }
+        }
+        val importTitle=when(mode){"link"->"Subscription link";"paste"->"Paste configuration";"qr"->"Scan QR code";"file"->"Import file";else->"VPN profiles"}
+        Scaffold(topBar={TopAppBar(title={Text(importTitle)},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 item{
                     Text("SECURETUNNEL",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
-                    Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                    Text("${data.size} subscriptions · ${data.sumOf{it.count}} imported servers")
+                    if(mode.isBlank()){
+                        Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+                        Text("${data.size} profiles · ${data.sumOf{it.count}} imported servers")
+                    }
                     AnimatedVisibility(busy){LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))}
                     AnimatedVisibility(message.isNotEmpty()){Text(message,Modifier.padding(top=10.dp),color=MaterialTheme.colorScheme.primary)}
                 }
@@ -86,21 +121,21 @@ class SubscriptionActivity:ComponentActivity(){
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
                             Text("Add VPN profile",style=MaterialTheme.typography.titleLarge)
                             OutlinedTextField(name,{name=it},label={Text("Name (optional, detected automatically)")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy)
-                            OutlinedTextField(input,{input=it},label={Text("Subscription / vpn:// / WireGuard / Amnezia / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
+                            OutlinedTextField(input,{input=it},label={Text(if(mode=="link")"HTTPS subscription link" else "VPN configuration / vpn:// / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 OutlinedButton(enabled=!busy,onClick={
-                                    val cb=getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    input=cb.primaryClip?.getItemAt(0)?.coerceToText(this@SubscriptionActivity)?.toString().orEmpty()
+                                    pasteInput()
                                 }){Text("Paste")}
-                                OutlinedButton(enabled=!busy,onClick={scan=true}){Text("QR")}
-                                OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("*/*"))}){Text("File")}
+                                OutlinedButton(enabled=!busy,onClick={scan=true}){Text("Scan QR")}
+                                OutlinedButton(enabled=!busy,onClick={picker.launch(arrayOf("*/*"))}){Text("Choose file")}
                             }
                             Button(onClick={importNow()},enabled=!busy&&input.isNotBlank(),modifier=Modifier.fillMaxWidth()){Text("Import & validate")}
+                            if(imported&&mode.isNotBlank()) OutlinedButton(onClick={finish()},modifier=Modifier.fillMaxWidth()){Text("Return to Home")}
                             Text("Paste a client key, scan a QR, or import .conf / .vpn / JSON. AmneziaWG uses its native engine; client exports only. No administrator provisioning. Private keys remain in app storage.",style=MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                item{
+                if(mode.isBlank()) item{
                     Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         OutlinedButton(enabled=!busy&&data.any{it.url.isNotEmpty()},onClick={runTask{
                             var ok=0;var bad=0
@@ -110,7 +145,7 @@ class SubscriptionActivity:ComponentActivity(){
                         OutlinedButton(onClick={finish()}){Text("VPN dashboard")}
                     }
                 }
-                items(data,key={it.id}){s->
+                if(mode.isBlank()) items(data,key={it.id}){s->
                     ElevatedCard(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                             Text(s.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)

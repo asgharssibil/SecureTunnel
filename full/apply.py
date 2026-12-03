@@ -83,7 +83,7 @@ replace(qr, '    private fun handleScanSuccess(rawValue: String) {', '''    var 
             return
         }''')
 
-# v0.4: replace crowded Dashboard with a focused connection home, keep advanced view available.
+# v0.4: use the focused connection home for local VPN profiles.
 shutil.copy2(overlay / "SecureHome.kt", dest / "SecureHome.kt")
 replace(strings, '<string name="title_dashboard">Dashboard</string>', '<string name="title_dashboard">Home</string>')
 replace(strings, '<string name="title_groups">Groups</string>', '<string name="title_groups">Proxies</string>')
@@ -98,15 +98,12 @@ replace(main, 'val showStatusBar = isRemote || serviceRunning || currentServiceS
 replace(main, 'val showStartFab = !isRemote && !serviceRunning', 'val showStartFab = !secureHomeRoute && !isRemote && !serviceRunning')
 replace(main, 'visible = !isRemote &&\n                                currentServiceStatus == Status.Stopped', 'visible = !secureHomeRoute && !isRemote &&\n                                currentServiceStatus == Status.Stopped')
 dash = base / "compose/screen/dashboard/DashboardScreen.kt"
-replace(dash, '    val remoteServers by rememberRemoteServers()', '''    var showAdvanced by remember { mutableStateOf(false) }
-    if (!isRemote && !showAdvanced) {
-        io.nekohasekai.sfa.secure.SecureHome(serviceStatus, viewModel, onAdvanced = { showAdvanced = true })
+replace(dash, '    val remoteServers by rememberRemoteServers()', '''    if (!isRemote) {
+        io.nekohasekai.sfa.secure.SecureHome(serviceStatus, viewModel)
         return
     }
     val remoteServers by rememberRemoteServers()''')
-replace(dash, 'title = { Text(stringResource(R.string.title_dashboard)) },', 'title = { Text(if (isRemote) "Remote dashboard" else "Advanced dashboard") },\n            navigationIcon = { if (!isRemote) androidx.compose.material3.TextButton(onClick = { showAdvanced = false }) { Text("Home") } },')
-replace(dash, '    val sheetState = rememberModalBottomSheetState()', '''    if (!isRemote) androidx.activity.compose.BackHandler { showAdvanced = false }
-    val sheetState = rememberModalBottomSheetState()''')
+replace(dash, 'title = { Text(stringResource(R.string.title_dashboard)) },', 'title = { Text("Remote dashboard") },')
 dashboard_vm = base / "compose/screen/dashboard/DashboardViewModel.kt"
 replace(dashboard_vm, '    private fun loadProfiles() {', '    fun reloadSecureProfiles() = loadProfiles()\n\n    private fun loadProfiles() {')
 

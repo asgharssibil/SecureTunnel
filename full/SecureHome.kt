@@ -16,6 +16,9 @@ import android.view.WindowManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
+import io.nekohasekai.sfa.R
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -131,7 +134,7 @@ private suspend fun selectOffline(id:Long,group:String,tag:String)=withContext(D
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) {
+fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     val ui by dashboard.uiState.collectAsState()
@@ -152,7 +155,6 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     var showProxies by remember{mutableStateOf(false)}
     var showEnergy by remember{mutableStateOf(false)}
     var energyMode by remember{mutableStateOf(EnergyPolicy.mode(ctx))}
-    var raw by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
     var revision by remember{mutableIntStateOf(0)}
@@ -189,6 +191,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
         }
     }
     fun manager() { ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java)) }
+    fun openImport(mode:String) {
+        showAdd=false
+        ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java).putExtra(SubscriptionActivity.EXTRA_IMPORT_MODE,mode))
+    }
     fun pick(tag:String) {
         if(running) {
             val g=liveGroup ?: return
@@ -198,10 +204,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
     OverrideTopBar {
         TopAppBar(title={
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(9.dp)){
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(11.dp)).background(MaterialTheme.colorScheme.primary),contentAlignment=Alignment.Center){Text("S",color=MaterialTheme.colorScheme.onPrimary,fontWeight=FontWeight.Bold)}
+                Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFF1F6FC)),contentAlignment=Alignment.Center){Image(painterResource(R.drawable.ic_launcher_foreground),contentDescription=null,modifier=Modifier.fillMaxSize())}
                 Column {Text("SecureTunnel",fontWeight=FontWeight.Bold);Text("PRIVATE NETWORK",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)}
             }
-        },actions={IconButton(onClick={raw="";showAdd=true}){Icon(Icons.Default.Add,"Add subscription")}})
+        },actions={IconButton(onClick={showAdd=true},enabled=!busy){Icon(Icons.Default.Add,"Add VPN profile")}})
     }
     val padding=LocalScaffoldPadding.current
     val accent=MaterialTheme.colorScheme.primary
@@ -301,7 +307,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
                 }
                 Column(horizontalAlignment=Alignment.CenterHorizontally) {
                     Surface(onClick={
-                        if(ui.selectedProfileId<0){raw="";showAdd=true}
+                        if(ui.selectedProfileId<0){showAdd=true}
                         else if(!transition&&!busy) dashboard.toggleService()
                     },enabled=!transition&&!busy,modifier=Modifier.size(154.dp).border(2.dp,tone.copy(alpha=.65f),CircleShape),shape=CircleShape,color=if(running) accent else MaterialTheme.colorScheme.surfaceContainerHigh,shadowElevation=12.dp) {
                         Box(contentAlignment=Alignment.Center) {
@@ -376,7 +382,6 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                 TextButton(onClick=::manager){Text("Subscriptions")}
                 TextButton(onClick={ctx.startActivity(Intent(ctx,PrivacyActivity::class.java))}){Text("Privacy")}
-                TextButton(onClick=onAdvanced){Text("Advanced")}
             }
         }
     }
@@ -389,23 +394,31 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
                     ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={RadioButton(selected=p.id==ui.selectedProfileId,onClick={dashboard.selectProfile(p.id);showProfiles=false})},modifier=Modifier.clickable{dashboard.selectProfile(p.id);showProfiles=false})
                 }
             }
-            Button(onClick={showProfiles=false;raw="";showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add subscription")}
+            Button(onClick={showProfiles=false;showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add VPN profile")}
             TextButton(onClick={showProfiles=false;manager()}){Text("Manage subscriptions")}
         }
     }
-    if(showAdd) AlertDialog(onDismissRequest={showAdd=false;raw=""},title={Text("Add subscription")},text={
-        Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text("Paste a subscription link. The provider name is detected automatically when available.")
-            OutlinedTextField(raw,{raw=it},label={Text("HTTPS subscription link")},modifier=Modifier.fillMaxWidth(),maxLines=4)
-            Row {
-                TextButton(onClick={val clip=ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager;raw=clip.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString().orEmpty()}){Text("Paste")}
-                TextButton(onClick={showAdd=false;raw="";manager()}){Text("QR / file")}
+    if(showAdd) ModalBottomSheet(onDismissRequest={showAdd=false}) {
+        Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text("Add VPN profile",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
+            Text("Choose how to import a connection.",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            val choices=listOf(
+                Triple("link","Subscription link","HTTPS URL • automatic updates"),
+                Triple("paste","Paste configuration","VLESS, vmess, vpn://, WireGuard, AmneziaWG or JSON"),
+                Triple("qr","Scan QR code","Open camera and scan a connection"),
+                Triple("file","Import file","Choose a .conf, .vpn, .json or compatible file")
+            )
+            for((mode,title,detail) in choices){
+                ElevatedCard(onClick={openImport(mode)},modifier=Modifier.fillMaxWidth()){
+                    ListItem(headlineContent={Text(title,fontWeight=FontWeight.SemiBold)},
+                        supportingContent={Text(detail)},
+                        trailingContent={Text("›",style=MaterialTheme.typography.headlineSmall)},
+                        colors=ListItemDefaults.colors(containerColor=Color.Transparent))
+                }
             }
+            TextButton(onClick={showAdd=false},modifier=Modifier.fillMaxWidth()){Text("Cancel")}
         }
-    },confirmButton={Button(enabled=raw.isNotBlank()&&!busy,onClick={
-        val input=raw;raw="";showAdd=false
-        task{val p=store.add("",input);dashboard.selectProfile(p.profileId);message="Imported ${p.count} servers · ${p.skipped} skipped"}
-    }){Text("Import")}},dismissButton={TextButton(onClick={showAdd=false;raw=""}){Text("Cancel")}})
+    }
     if(showProxies) ModalBottomSheet(onDismissRequest={showProxies=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
         val rows=if(running&&liveGroup!=null) liveGroup.items.map{ item ->
             val meta=local.rows.firstOrNull{it.tag==item.tag}
@@ -441,7 +454,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
                         }
                     }
                 }
-                if(rows.isEmpty()) item{Text("No selectable proxy group. Import a subscription or manage native profiles in Advanced.")}
+                if(rows.isEmpty()) item{Text("No selectable proxy group. Use + to import a VPN profile or choose one in the profile list.")}
             }
         }
     }
