@@ -163,7 +163,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var amneziaHealth by remember{mutableStateOf(JSONObject())}
     var nativeRxRate by remember{mutableStateOf(0L)}
     var nativeTxRate by remember{mutableStateOf(0L)}
-    var nativeTestRequest by remember{mutableIntStateOf(0)}
+    var nativeTestRequest by remember(ui.selectedProfileId,status){mutableLongStateOf(0L)}
     var showHandoff by remember{mutableStateOf(false)}
     var localProfile by remember{mutableStateOf(-1L)}
     val profileConfirmed=running&&!busy&&loadedProfile==ui.selectedProfileId&&loadedProfile>=0&&localProfile==loadedProfile
@@ -240,7 +240,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
     }
     fun nativeTest(){
-        if(!nativeTesting&&singleNative)nativeTestRequest++
+        if(!nativeTesting&&singleNative)nativeTestRequest=SystemClock.elapsedRealtimeNanos()
     }
     fun manager() { ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java)) }
     fun openImport(mode:String) {
@@ -301,13 +301,13 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val privacy=rememberHomePrivacy(if(running&&!profileConfirmed)Status.Starting else status,foreground&&resumed&&interactive,ui.selectedProfileId,chosen+"|"+actual+"|"+revision)
     // A one-server native profile does not need to wait for the periodic
     // Lowest/Balance group scheduler. The first request also triggers handshake.
-    LaunchedEffect(singleNative,ui.selectedProfileId,actual,nativeTag,revision,nativeTestRequest,awgVerified,foreground&&resumed&&interactive){
+    LaunchedEffect(singleNative,ui.selectedProfileId,actual,nativeTag,nativeTestRequest,foreground&&resumed&&interactive){
         if(!singleNative||!foreground||!resumed||!interactive)return@LaunchedEffect
         val id=ui.selectedProfileId
         nativeLatency=null;nativeTesting=true;nativeTestStatus="Testing VPN Internet access…"
         try{
             delay(700)
-            val result=SecureConnectionProbe.measure(ctx,id)
+            val result=SecureConnectionProbe.measure(ctx,id,nativeTestRequest)
             nativeLatency=result.ms;nativeTestStatus=result.status
         }finally{nativeTesting=false}
     }
@@ -387,7 +387,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                         val actualProtocol=local.rows.firstOrNull{it.tag==actual}?.protocol.orEmpty()
                         Text(if(nativeTag!=null)"$actualProtocol · Native Direct" else if(chosen=="Balance • Round robin")"Multiple eligible servers" else listOf(actualProtocol,displayTag(actual)).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
-                    Text(if(running&&!profileConfirmed)"Checking loaded profile…" else if(singleNative) nativeLatency?.let{"$it ms · VPN URL latency"}?:nativeTestStatus else if(actualAmnezia&&!awgVerified)"No recent native handshake" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Delay not measured · open Proxies to test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                    Text(if(running&&!profileConfirmed)"Checking loaded profile…" else if(singleNative) nativeLatency?.let{"$it ms · last VPN URL test"}?:nativeTestStatus else if(actualAmnezia&&!awgVerified)"No recent native handshake" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Delay not measured · open Proxies to test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
         }

@@ -8,6 +8,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.CancellationSignal
+import android.os.SystemClock
+import java.net.Inet4Address
 import io.nekohasekai.sfa.bg.DefaultNetworkMonitor
 import java.net.InetAddress
 import java.util.concurrent.Executor
@@ -15,10 +17,20 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Only the configured peer hostname is resolved before tunnel startup. */
 object SecureEndpointResolver {
-    suspend fun resolve(c:Context,host:String):String? {
+    // Successful bootstrap answers are held in memory only, scoped to the
+    // selected physical network and hostname. Never persist a resolved peer.
+    private data class Answer(val network:Network,val host:String,val ip:String,val expires:Long)
+    private val lock=Mutex()
+    private var cached:Answer?=null
+    suspend fun resolve(c:Context,host:String):String?=lock.withLock{
+        resolveLocked(c,host)
+    }
+    private suspend fun resolveLocked(c:Context,host:String):String? {
         if(Build.VERSION.SDK_INT<29)return null
         if(InetAddresses.isNumericAddress(host))return host
         val cm=c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -42,6 +54,11 @@ object SecureEndpointResolver {
             while(n==null){delay(150);n=candidate()}
             n
         }?:return null
+        val now=SystemClock.elapsedRealtime()
+        cached?.let{
+            if(it.network==network&&it.host.equals(host,true)&&now<it.expires&&physical(network))return it.ip
+        }
+        cached=null
         val answer=withTimeoutOrNull(8000L){
             suspendCancellableCoroutine<List<InetAddress>?>{cont->
                 val signal=CancellationSignal()
@@ -60,9 +77,13 @@ object SecureEndpointResolver {
             }
         }?:return null
         if(!physical(network))return null
-        return answer.firstOrNull{
+        val valid=answer.filter{
             !it.isAnyLocalAddress&&!it.isMulticastAddress&&!it.isLoopbackAddress&&!it.isLinkLocalAddress&&
                 it.hostAddress?.let{ip->!ip.contains('%')&&InetAddresses.isNumericAddress(ip)}==true
-        }?.hostAddress
+        }
+        // The reference Android backend prefers IPv4 when both families exist.
+        val ip=(valid.firstOrNull{it is Inet4Address}?:valid.firstOrNull())?.hostAddress?:return null
+        cached=Answer(network,host,ip,SystemClock.elapsedRealtime()+60_000L)
+        return ip
     }
 }
