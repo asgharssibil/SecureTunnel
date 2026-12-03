@@ -159,8 +159,12 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var message by remember{mutableStateOf("")}
     var revision by remember{mutableIntStateOf(0)}
     var sort by remember{mutableStateOf(false)}
-    val liveGroup=if(running) groupUi.groups.firstOrNull{it.tag==local.group&&it.selectable}
-        ?: groupUi.groups.firstOrNull{it.selectable} else null
+    var loadedProfile by remember{mutableStateOf(-1L)}
+    var localProfile by remember{mutableStateOf(-1L)}
+    val profileConfirmed=running&&!busy&&loadedProfile==ui.selectedProfileId&&loadedProfile>=0&&localProfile==loadedProfile
+    val liveGroup=if(profileConfirmed) groupUi.groups.firstOrNull{g->
+        g.tag==local.group&&g.selectable&&g.items.map{it.tag}.toSet()==local.rows.map{it.tag}.toSet()
+    } else null
     val chosen=liveGroup?.selected ?: local.selected
     val autoGroup=groupUi.groups.firstOrNull{it.tag==chosen}
     val actual=if(chosen=="Balance • Round robin") "" else autoGroup?.selected ?: chosen
@@ -169,7 +173,17 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     LaunchedEffect(status) { groupsVm.updateServiceStatus(status) }
     LaunchedEffect(ui.selectedProfileId,status,revision) {
         subs=store.list()
-        local=runCatching{localProxies(ui.selectedProfileId,status==Status.Stopped)}.getOrDefault(LocalProxies())
+        localProfile=-1L
+        val id=ui.selectedProfileId
+        local=runCatching{localProxies(id,status==Status.Stopped)}.getOrDefault(LocalProxies())
+        localProfile=id
+    }
+    LaunchedEffect(status,ui.selectedProfileId,revision,busy){
+        loadedProfile=-1L
+        if(running&&!busy)while(isActive){
+            loadedProfile=QuickRouting.activeProfile(ctx)
+            delay(2000)
+        }
     }
     // Returning from subscription management must reload selection and metadata.
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -188,6 +202,13 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             catch(e:kotlinx.coroutines.CancellationException){throw e}
             catch(e:Exception){message="Unable to complete the action. Existing settings have been retained where possible."}
             finally{busy=false}
+        }
+    }
+    fun selectVpnProfile(id:Long){
+        showProfiles=false
+        task{
+            message=store.selectProfile(id)
+            dashboard.reloadSecureProfiles()
         }
     }
     fun manager() { ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java)) }
@@ -317,9 +338,13 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
-                        Text(when(st){Status.Started->"Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
-                    Text(if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    if(profileConfirmed&&liveGroup!=null){
+                        val actualProtocol=local.rows.firstOrNull{it.tag==actual}?.protocol.orEmpty()
+                        Text(if(chosen=="Balance • Round robin")"Multiple eligible servers" else listOf(actualProtocol,displayTag(actual)).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                    Text(if(running&&!profileConfirmed)"Checking loaded profile…" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -391,7 +416,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             Text("Subscriptions",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
             LazyColumn(Modifier.heightIn(max=360.dp)) {
                 items(ui.profiles,key={it.id}) { p ->
-                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={RadioButton(selected=p.id==ui.selectedProfileId,onClick={dashboard.selectProfile(p.id);showProfiles=false})},modifier=Modifier.clickable{dashboard.selectProfile(p.id);showProfiles=false})
+                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={RadioButton(selected=p.id==ui.selectedProfileId,onClick={selectVpnProfile(p.id)})},modifier=Modifier.clickable{selectVpnProfile(p.id)})
                 }
             }
             Button(onClick={showProfiles=false;showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add VPN profile")}
@@ -420,7 +445,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
     }
     if(showProxies) ModalBottomSheet(onDismissRequest={showProxies=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-        val rows=if(running&&liveGroup!=null) liveGroup.items.map{ item ->
+        val rows=if(running&&liveGroup==null) emptyList() else if(running&&liveGroup!=null) liveGroup.items.map{ item ->
             val meta=local.rows.firstOrNull{it.tag==item.tag}
             ProxyRow(item.tag,meta?.protocol?:item.displayType,item.urlTestDelay)
         } else local.rows
@@ -454,7 +479,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                         }
                     }
                 }
-                if(rows.isEmpty()) item{Text("No selectable proxy group. Use + to import a VPN profile or choose one in the profile list.")}
+                if(rows.isEmpty()) item{Text(if(running)"Waiting for the active engine's proxy list. No old server is shown as active." else "No selectable proxy group. Use + to import a VPN profile or choose one in the profile list.")}
             }
         }
     }

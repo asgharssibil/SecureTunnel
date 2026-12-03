@@ -8,6 +8,8 @@ import io.nekohasekai.sfa.compose.screen.configuration.ProfileImportHandler
 import io.nekohasekai.sfa.database.ProfileManager
 import io.nekohasekai.sfa.database.Settings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import io.nekohasekai.sfa.constant.Status
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -95,7 +97,43 @@ class SubscriptionStore(private val context:Context) {
         item
     }}
     suspend fun setAuto(id:String,enabled:Boolean)=withContext(Dispatchers.IO){mutex.withLock{save(list().map{if(it.id==id)it.copy(auto=enabled&&it.url.isNotEmpty()) else it});schedule(context)}}
-    suspend fun select(id:String)=withContext(Dispatchers.IO){mutex.withLock{ val p=list().first{it.id==id};require(ProfileManager.get(p.profileId)!=null);Settings.selectedProfile=p.profileId }}
+    suspend fun select(id:String):String {
+        val p=mutex.withLock{list().first{it.id==id}}
+        return selectProfile(p.profileId)
+    }
+    suspend fun selectProfile(id:Long):String=withContext(Dispatchers.IO){QuickRouting.lock.withLock{
+        Settings.dataStore.initialize()
+        val p=ProfileManager.get(id)?:error("Profile no longer exists")
+        Libbox.checkConfig(File(p.typed.path).readText())
+        val old=Settings.selectedProfile
+        val state=QuickRouting.serviceStatus(context)
+        if(state==Status.Starting.ordinal||state==Status.Stopping.ordinal)return@withLock "Connection is changing. Try again."
+        if(state==null&&Settings.startedByUser)return@withLock "Cannot confirm the active VPN. No changes made."
+        if(state!=Status.Started.ordinal){
+            Settings.selectedProfile=id;Settings.dataStore.flush()
+            return@withLock "Profile selected. Tap Connect when ready."
+        }
+        if(QuickRouting.activeProfile(context)==id&&old==id)return@withLock "This profile is already active."
+        withContext(NonCancellable){
+            val applied=runCatching{
+                Settings.selectedProfile=id;Settings.dataStore.flush()
+                Libbox.newStandaloneCommandClient().serviceReload()
+                QuickRouting.verifyProfile(context,id)
+            }.getOrDefault(false)
+            if(applied) "Profile switched. New engine configuration confirmed."
+            else {
+                val restored=runCatching{
+                    Settings.selectedProfile=old;Settings.dataStore.flush()
+                    if(old>=0&&QuickRouting.serverRunning(context)){
+                        Libbox.newStandaloneCommandClient().serviceReload()
+                        QuickRouting.verifyProfile(context,old)
+                    }else false
+                }.getOrDefault(false)
+                if(restored)"Switch failed. Previous active profile restored."
+                else "Switch not confirmed. Previous selection restored; check VPN state before using sensitive apps."
+            }
+        }
+    }}
     suspend fun remove(id:String)=withContext(Dispatchers.IO){mutex.withLock{save(list().filterNot{it.id==id});schedule(context)}}
     fun reschedule(){schedule(context)}
     private fun schedule(context:Context){

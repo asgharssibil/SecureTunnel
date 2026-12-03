@@ -49,3 +49,6 @@ The ordinary WireGuard endpoint still uses the pinned sing-box WireGuard library
 
 ### v0.12.1 — unified quick import and Home
 Home + opens a four-option import menu: subscription link, clipboard/configuration, QR camera, or Android file picker. The import form is shared with the existing profile manager and immediately opens the selected picker/scanner. A successful import selects the profile while disconnected; active tunnels are left unchanged. The local Advanced dashboard entry is removed; Home uses the concept 20 logo. Existing profiles, remote dashboard functionality, security settings and native engines are retained.
+
+### v0.12.2 — confirmed profile switching
+Home and import/profile management use a single serialized selection path. Running VPNs reload with flushed settings; a binder reports the loaded profile ID only after successful engine setup. The UI distinguishes a saved selection from the loaded profile and rejects stale group lists. Failed switches attempt to restore the previous selection and reload if still running; a failed engine may require reconnect. Protocol/server labels are shown only for a matching live group. This verifies loaded configuration, not actual traffic egress. Physical-device switching tests remain necessary.

@@ -88,9 +88,9 @@ class SubscriptionActivity:ComponentActivity(){
         input="";name=""
         imported=true
         message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Choose the new profile on Home."
-        if(mode.isNotBlank()&&!QuickRouting.serverRunning(this)){
-            store.select(item.id)
-            message="Imported ${item.count} servers · ${item.skipped} skipped. Profile selected. Return to Home to connect."
+        if(mode.isNotBlank()){
+            val result=store.select(item.id)
+            message="Imported ${item.count} servers · ${item.skipped} skipped. "+result
         }
     }
     @OptIn(ExperimentalMaterial3Api::class)
@@ -156,7 +156,7 @@ class SubscriptionActivity:ComponentActivity(){
                                 Text("Daily auto-update");Switch(s.auto,{value->runTask{store.setAuto(s.id,value)}},enabled=!busy)
                             }
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                Button(enabled=!busy,onClick={runTask{store.select(s.id);message="Profile selected. Return to dashboard and connect or restart VPN."}}){Text("Select")}
+                                Button(enabled=!busy,onClick={runTask{message=store.select(s.id)}}){Text("Select")}
                                 if(s.url.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={runTask{val t=store.refresh(s.id);message="Updated ${t.count} servers. Restart active tunnel to apply."}}){Text("Refresh")}
                                 TextButton(enabled=!busy,onClick={pendingRemove=s}){Text("Remove")}
                             }

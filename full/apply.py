@@ -450,3 +450,45 @@ replace(settings_screen, "        // Info Card\n", "        io.nekohasekai.sfa.s
 import subprocess
 subprocess.run([sys.executable,str(overlay / "brand_icons.py"),str(app / "src/main/res")],check=True)
 replace(manifest, 'android:icon="@mipmap/ic_launcher"\n        android:label=', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"\n        android:label=')
+
+
+# v0.12.2: distinguish the selected database profile from the actual loaded engine.
+replace(aidl, "int getAppliedAppRoute(String packageName);", "int getAppliedAppRoute(String packageName);\n  long getActiveProfileId();")
+replace(binder, "private val appRoute: (String) -> Int = { -1 })", "private val appRoute: (String) -> Int = { -1 }, private val activeProfile: () -> Long = { -1L })")
+replace(binder, "    override fun getAppliedAppRoute(packageName: String): Int", "    override fun getActiveProfileId(): Long = activeProfile()\n\n    override fun getAppliedAppRoute(packageName: String): Int")
+replace(box_service, "    private val engineLock = Mutex()", "    @Volatile private var loadedProfileId = -1L\n    private val engineLock = Mutex()")
+replace(box_service, """    })
+    private val notification""", """    }, activeProfile = {
+        if (status.value == Status.Started && !guardPaused) loadedProfileId else -1L
+    })
+    private val notification""")
+replace(box_service, """            guardPaused = false
+            status.postValue(Status.Started)""", """            guardPaused = false
+            loadedProfileId = selectedProfileId
+            status.postValue(Status.Started)""")
+replace(box_service, """    private suspend fun serviceReloadLocked() {
+        val selectedProfileId""", """    private suspend fun serviceReloadLocked() {
+        loadedProfileId = -1L
+        val selectedProfileId""")
+replace(box_service, """    }
+
+    override fun getSystemProxyStatus(): SystemProxyStatus?""", """        loadedProfileId = selectedProfileId
+        status.postValue(Status.Started)
+        withContext(Dispatchers.Main) {
+            notification.show(lastProfileName, R.string.status_started)
+        }
+    }
+
+    override fun getSystemProxyStatus(): SystemProxyStatus?""")
+replace(box_service, """    override fun serviceStop() {
+        notification.close()""", """    override fun serviceStop() {
+        loadedProfileId = -1L
+        notification.close()""")
+replace(box_service, """    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        val vpn""", """    private suspend fun stopAndAlert(type: Alert, message: String? = null) {
+        loadedProfileId = -1L
+        val vpn""")
+replace(box_service, """        status.value = Status.Stopping
+        val vpn""", """        loadedProfileId = -1L
+        status.value = Status.Stopping
+        val vpn""")

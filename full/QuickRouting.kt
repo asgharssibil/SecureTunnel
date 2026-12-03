@@ -68,6 +68,15 @@ object QuickRouting {
     }?:-1
     suspend fun protection(c:Context):Int=service(c){it.protectionFlags}?:-1
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
+    suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
+    suspend fun activeProfile(c:Context):Long=service(c){it.activeProfileId}?:-1L
+    suspend fun verifyProfile(c:Context,id:Long):Boolean {
+        repeat(12){
+            if(service(c){it.status==Status.Started.ordinal&&it.activeProfileId==id}==true)return true
+            delay(300)
+        }
+        return false
+    }
     suspend fun verifyRoutes(c:Context,expected:Map<String,Int>):Boolean {
         repeat(8) {
             if(service(c){b->b.status==Status.Started.ordinal && expected.all{(pkg,route)->b.getAppliedAppRoute(pkg)==route}}==true)return true
