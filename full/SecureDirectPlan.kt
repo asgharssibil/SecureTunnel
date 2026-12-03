@@ -5,6 +5,7 @@ import android.os.Build
 import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.IDN
 
 /**
  * Native Direct is intentionally limited to an unambiguous single-peer,
@@ -12,10 +13,24 @@ import org.json.JSONObject
  * mixed subscriptions, partial tunnels and unsupported extensions keep the
  * compatible sing-box path, rather than silently changing routing policy.
  */
-data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:List<String>,val mtu:Int,val uapi:String,val ipv6:Boolean) {
+data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:List<String>,val mtu:Int,private val uapi:String,val ipv6:Boolean,val endpointHost:String,val endpointPort:Int) {
+    fun resolvedUapi(ip:String):String {
+        require(numeric(ip))
+        val endpoint=if(ip.contains(':'))"[$ip]:$endpointPort" else "$ip:$endpointPort"
+        return uapi+"endpoint="+endpoint+"\n"
+    }
+    override fun toString()="SecureDirectPlan(redacted)"
     companion object {
         private fun arr(j:JSONObject,k:String)=j.getJSONArray(k).let{a->(0 until a.length()).map{a.getString(it)}}
         private fun numeric(s:String):Boolean=Build.VERSION.SDK_INT>=29&&!s.contains('%')&&InetAddresses.isNumericAddress(s)
+        private fun hostName(s:String):String {
+            if(numeric(s))return s
+            require(s.length in 1..253&&!s.contains(':')&&!s.contains('%')&&!s.contains('/')&&!s.contains('\\'))
+            val ascii=IDN.toASCII(s.removeSuffix("."),IDN.USE_STD3_ASCII_RULES)
+            require(ascii.length in 1..253&&ascii.split('.').all{it.length in 1..63&&it.first().isLetterOrDigit()&&it.last().isLetterOrDigit()})
+            require(ascii.any{it.isLetter()})
+            return ascii
+        }
         private fun key(s:String):String{
             val b=Base64.decode(s,Base64.DEFAULT);require(b.size==32)
             return b.joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
@@ -46,8 +61,8 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
             val allowed=arr(peer,"allowed_ips")
             require("0.0.0.0/0" in allowed&&(!ipv6||"::/0" in allowed))
             require(allowed.all{p->numeric(p.substringBeforeLast('/'))&&p.substringAfterLast('/').toIntOrNull()?.let{it in 0..(if(p.contains(':'))128 else 32)}==true})
-            reason="Server hostname or invalid endpoint IP requires compatibility routing"
-            val host=peer.getString("address");require(numeric(host))
+            reason="Invalid server hostname or endpoint IP"
+            val host=hostName(peer.getString("address"))
             val port=peer.getInt("port");require(port in 1..65535)
             reason="Custom or mixed server groups require compatibility routing"
             val out=j.getJSONArray("outbounds");require(out.length()==3)
@@ -103,11 +118,10 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
             }
             line("public_key",key(peer.getString("public_key")))
             if(peer.has("pre_shared_key"))line("preshared_key",key(peer.getString("pre_shared_key")))
-            line("endpoint",if(host.contains(':'))"[$host]:$port" else "$host:$port")
             for(p in allowed)line("allowed_ip",p)
             val keep=peer.optInt("persistent_keepalive_interval",0);require(keep in 0..65535)
             line("persistent_keepalive_interval",keep.toString())
-            SecureDirectPlan(tag,addresses,dns,mtu,ipc.toString(),ipv6) to "Native Direct eligible"
+            SecureDirectPlan(tag,addresses,dns,mtu,ipc.toString(),ipv6,host,port) to "Native Direct eligible"
             }catch(_:Exception){
                 // Only constant reason strings leave this parser. Never expose input or UAPI.
                 null to reason

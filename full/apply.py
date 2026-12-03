@@ -562,7 +562,7 @@ replace(box_service, 'runCatching { Libbox.secureAmneziaHealth() }.getOrDefault(
 s=box_service.read_text()
 assert s.count("commandServer.startOrReloadService(")==2
 box_service.write_text(s.replace("commandServer.startOrReloadService(","startSecureEngine("))
-replace(box_service, "    private fun closeService() {", """    private fun startSecureEngine(content: String, options: OverrideOptions) {
+replace(box_service, "    private fun closeService() {", """    private suspend fun startSecureEngine(content: String, options: OverrideOptions) {
         val vpn = service as? VPNService
         // systemProxyEnabled is a preference, default true, not proof of an
         // actual HTTP proxy. The plan itself rejects an HTTP proxy inbound.
@@ -571,6 +571,8 @@ replace(box_service, "    private fun closeService() {", """    private fun star
             else io.nekohasekai.sfa.secure.SecureDirectPlan.evaluate(content)
         val plan = evaluation.first
         directReason = evaluation.second
+        val endpoint = plan?.let { io.nekohasekai.sfa.secure.SecureEndpointResolver.resolve(service, it.endpointHost) }
+        if (plan != null && endpoint == null) directReason = "Peer DNS resolution failed on physical network; using compatibility routing"
         val previous = fileDescriptor
         try {
             // Keep the original Android FD until a replacement is established.
@@ -579,12 +581,12 @@ replace(box_service, "    private fun closeService() {", """    private fun star
                 Libbox.secureDirectStop()
                 directMode = false
             }
-            if (plan != null && vpn != null) {
+            if (plan != null && endpoint != null && vpn != null) {
                 commandServer.closeService()
                 notification.stopDynamic()
                 val fd = vpn.openSecureDirect(plan)
                 fileDescriptor = fd
-                Libbox.secureDirectStart(fd.fd, plan.uapi, plan.tag, object : io.nekohasekai.libbox.SecureSocketProtector {
+                Libbox.secureDirectStart(fd.fd, plan.resolvedUapi(endpoint), plan.tag, object : io.nekohasekai.libbox.SecureSocketProtector {
                     override fun protectSocket(fd: Int): Boolean = vpn.protect(fd)
                 })
                 directMode = true
@@ -620,3 +622,6 @@ replace(monitor, "            defaultNetwork = it\n            checkDefaultInter
 
 # v0.12.5: bounded VPN-only startup probe, independent of automatic server ranking.
 shutil.copy2(overlay / "SecureConnectionProbe.kt", dest / "SecureConnectionProbe.kt")
+
+# v0.12.6: resolve peer hostname on an explicitly selected physical network.
+shutil.copy2(overlay / "SecureEndpointResolver.kt", dest / "SecureEndpointResolver.kt")
