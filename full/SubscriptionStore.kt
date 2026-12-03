@@ -92,7 +92,7 @@ class SubscriptionStore(private val context:Context) {
         val item=old.copy(count=result.count,skipped=result.skipped,updated=System.currentTimeMillis(),generated=result.generated)
         save(items.map{if(it.id==id)item else it});
         if(contentChanged&&Settings.selectedProfile==profile.id&&QuickRouting.serverRunning(context)) {
-            QuickRouting.lock.withLock { runCatching { Libbox.newStandaloneCommandClient().serviceReload() } }
+            QuickRouting.lock.withLock { if(Settings.selectedProfile==profile.id&&QuickRouting.serverRunning(context)) check(QuickRouting.reload(context,profile.id)) }
         }
         item
     }}
@@ -117,16 +117,14 @@ class SubscriptionStore(private val context:Context) {
         withContext(NonCancellable){
             val applied=runCatching{
                 Settings.selectedProfile=id;Settings.dataStore.flush()
-                Libbox.newStandaloneCommandClient().serviceReload()
-                QuickRouting.verifyProfile(context,id)
+                QuickRouting.reload(context,id)&&QuickRouting.verifyProfile(context,id)
             }.getOrDefault(false)
             if(applied) "Profile switched. New engine configuration confirmed."
             else {
                 val restored=runCatching{
                     Settings.selectedProfile=old;Settings.dataStore.flush()
                     if(old>=0&&QuickRouting.serverRunning(context)){
-                        Libbox.newStandaloneCommandClient().serviceReload()
-                        QuickRouting.verifyProfile(context,old)
+                        QuickRouting.reload(context,old)&&QuickRouting.verifyProfile(context,old)
                     }else false
                 }.getOrDefault(false)
                 if(restored)"Switch failed. Previous active profile restored."

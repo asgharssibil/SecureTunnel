@@ -635,3 +635,156 @@ shutil.copy2(overlay / "SecureConnectionProbe.kt", dest / "SecureConnectionProbe
 
 # v0.12.6: resolve peer hostname on an explicitly selected physical network.
 shutil.copy2(overlay / "SecureEndpointResolver.kt", dest / "SecureEndpointResolver.kt")
+
+
+# v0.12.9: engine-independent local reload and explicit stream generation.
+replace(aidl, "String getAmneziaHealth();", "String getAmneziaHealth();\n  boolean reloadSelectedProfile(long expectedProfileId);")
+replace(binder, 'private val amneziaHealth: () -> String = { "{}" })', 'private val amneziaHealth: () -> String = { "{}" }, private val reloadProfile: (Long) -> Boolean = { false })')
+replace(binder, "    override fun getAmneziaHealth(): String", "    override fun reloadSelectedProfile(expectedProfileId: Long): Boolean = reloadProfile(expectedProfileId)\n\n    override fun getAmneziaHealth(): String")
+replace(box_service, "    @Volatile private var loadedProfileId = -1L", "    @Volatile private var engineGeneration = 0L\n    @Volatile private var loadedProfileId = -1L")
+replace(box_service, '.put("reason", directReason)).toString()', '.put("reason", directReason).put("generation", engineGeneration).put("direct", directMode)).toString()')
+replace(box_service, """    })
+    private val notification""", """    }, reloadProfile = { expected ->
+        runBlocking(Dispatchers.IO) { serviceReload0(expected) }
+    })
+    private val notification""")
+replace(box_service, """    suspend fun serviceReload0() = engineLock.withLock {
+        // Background subscription refresh cannot resume a paused connection.
+        if (guardPaused || status.value != Status.Started) return@withLock
+        serviceReloadLocked()
+    }""", """    suspend fun serviceReload0(expectedProfileId: Long = Settings.selectedProfile): Boolean = engineLock.withLock {
+        // One service-owned transaction for both engines. Reject stale queued
+        // requests and never wake a stopped or intentionally guarded VPN.
+        if (guardPaused || vpnRevoked || status.value != Status.Started ||
+            expectedProfileId < 0L || expectedProfileId != Settings.selectedProfile) return@withLock false
+        loadedProfileId = -1L
+        withContext(Dispatchers.Main) {
+            status.value = Status.Starting
+            notification.stopDynamic()
+            notification.show(lastProfileName, R.string.status_starting)
+        }
+        try {
+            serviceReloadLocked()
+            !vpnRevoked && status.value == Status.Started && loadedProfileId == expectedProfileId
+        } catch (_: Exception) {
+            stopAndAlert(Alert.CreateService, "Engine reload failed")
+            false
+        }
+    }""")
+replace(box_service, """            loadedProfileId = selectedProfileId
+            status.postValue(Status.Started)
+            withContext(Dispatchers.Main) {
+                notification.show(lastProfileName, R.string.status_started)
+            }""", """            engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()
+            loadedProfileId = selectedProfileId
+            withContext(Dispatchers.Main) {
+                status.value = Status.Started
+                notification.show(lastProfileName, R.string.status_started)
+            }""")
+replace(box_service, """        loadedProfileId = selectedProfileId
+        status.postValue(Status.Started)
+        withContext(Dispatchers.Main) {
+            notification.show(lastProfileName, R.string.status_started)
+        }
+        if (!directMode) notification.start()""", """        if (vpnRevoked) {
+            stopAndAlert(Alert.CreateService, "VPN permission revoked")
+            return
+        }
+        engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()
+        loadedProfileId = selectedProfileId
+        withContext(Dispatchers.Main) {
+            status.value = Status.Started
+            notification.show(lastProfileName, R.string.status_started)
+        }
+        if (!directMode) notification.start()""")
+replace(box_service, """        val previous = fileDescriptor
+        // Smart mode:""", """        val previous = fileDescriptor
+        val leavingDirect = directMode
+        // Smart mode:""")
+replace(box_service, """            // The replacement is established; only now release our temporary""", """            // A Native Direct -> sing-box handover must establish a new
+            // Android TUN, not reuse the stopped native engine's descriptor.
+            if (leavingDirect && !directMode) {
+                check(fileDescriptor != null && fileDescriptor !== previous) { "New VPN TUN not established" }
+            }
+            check(!vpnRevoked) { "VPN permission revoked" }
+            // The replacement is established; only now release our temporary""")
+# Rebuild the local command subscriptions whenever the actual engine changes.
+# Native Direct has no sing-box instance, so do not subscribe to IDLE streams.
+dashboard_vm = base / "compose/screen/dashboard/DashboardViewModel.kt"
+replace(dashboard_vm, "    private val _serviceStatus = MutableStateFlow(Status.Stopped)", """    private data class SecureEngineSession(val generation: Long = 0L, val direct: Boolean = false)
+    private val secureEngineSession = MutableStateFlow(SecureEngineSession())
+    fun updateSecureEngine(generation: Long, direct: Boolean) {
+        secureEngineSession.value = SecureEngineSession(generation, direct)
+    }
+
+    private val _serviceStatus = MutableStateFlow(Status.Stopped)""")
+replace(dashboard_vm, """                _serviceStatus,
+            ) { foreground, remoteServer, remoteConnected, status ->
+                SessionTarget(
+                    connect = foreground &&
+                        if (remoteServer != null) remoteConnected else status == Status.Started,
+                    remoteServerId = remoteServer?.id,
+                )""", """                _serviceStatus,
+                secureEngineSession,
+            ) { foreground, remoteServer, remoteConnected, status, engine ->
+                SessionTarget(
+                    connect = foreground &&
+                        if (remoteServer != null) remoteConnected else status == Status.Started && !engine.direct,
+                    remoteServerId = remoteServer?.id,
+                    engineGeneration = if (remoteServer == null) engine.generation else 0L,
+                )""")
+replace(dashboard_vm, "private data class SessionTarget(val connect: Boolean, val remoteServerId: Long?)", "private data class SessionTarget(val connect: Boolean, val remoteServerId: Long?, val engineGeneration: Long)")
+replace(dashboard_vm, """                val profile = ProfileManager.get(profileId) ?: return@launch
+
+                Settings.selectedProfile = profileId
+                applySelectedProfile()""", """                ProfileManager.get(profileId) ?: return@launch
+                if (Settings.serviceMode == Settings.detectServiceMode()) {
+                    io.nekohasekai.sfa.secure.SubscriptionStore(io.nekohasekai.sfa.Application.application).selectProfile(profileId)
+                } else {
+                    Settings.selectedProfile = profileId
+                    applySelectedProfile()
+                }""")
+# Flush cached lists on every connection epoch, not just process restart.
+command_client = base / "utils/CommandClient.kt"
+replace(command_client, """    private var cachedGroups: MutableList<OutboundGroup>? = null
+    private var cachedOutbounds:""", """    @Volatile private var cachedGroups: MutableList<OutboundGroup>? = null
+    @Volatile private var cachedOutbounds:""")
+replace(command_client, """            epoch = ++connectionEpoch
+            previousClient = commandClient""", """            epoch = ++connectionEpoch
+            cachedGroups = null
+            cachedOutbounds = null
+            previousClient = commandClient""")
+replace(command_client, """            connectionEpoch++
+            client = commandClient""", """            connectionEpoch++
+            cachedGroups = null
+            cachedOutbounds = null
+            client = commandClient""")
+replace(command_client, """            cachedGroups = groups
+            getAllHandlers().forEach { it.updateGroups(groups) }""", """            synchronized(access) {
+                if (epoch != connectionEpoch) return
+                cachedGroups = groups
+            }
+            getAllHandlers().forEach { if (isActiveEpoch(epoch)) it.updateGroups(groups) }""")
+replace(command_client, """            cachedOutbounds = outbounds
+            getAllHandlers().forEach { it.updateOutbounds(outbounds) }""", """            synchronized(access) {
+                if (epoch != connectionEpoch) return
+                cachedOutbounds = outbounds
+            }
+            getAllHandlers().forEach { if (isActiveEpoch(epoch)) it.updateOutbounds(outbounds) }""")
+groups_vm = base / "compose/screen/dashboard/groups/GroupsViewModel.kt"
+replace(groups_vm, "    private var lastServiceStatus: Status = Status.Stopped", "    private var lastServiceStatus: Status = Status.Stopped\n    private val groupSequence = java.util.concurrent.atomic.AtomicLong()")
+replace(groups_vm, """    override fun onDisconnected() {
+        viewModelScope.launch(Dispatchers.Main) {""", """    override fun onDisconnected() {
+        val sequence = groupSequence.incrementAndGet()
+        viewModelScope.launch(Dispatchers.Main) {
+            if (sequence != groupSequence.get()) return@launch""")
+replace(groups_vm, """    override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
+        viewModelScope.launch(Dispatchers.Default) {""", """    override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
+        val sequence = groupSequence.incrementAndGet()
+        viewModelScope.launch(Dispatchers.Default) {""")
+replace(groups_vm, """            withContext(Dispatchers.Main) {
+                updateState {
+                    val initialExpandedGroups""", """            withContext(Dispatchers.Main) {
+                if (sequence != groupSequence.get()) return@withContext
+                updateState {
+                    val initialExpandedGroups""")

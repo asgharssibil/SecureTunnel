@@ -44,25 +44,34 @@ object QuickRouting {
         return if(Settings.getEffectivePerAppProxyMode()==Settings.PER_APP_PROXY_INCLUDE)listed else !listed
     }
     // Bind only to an existing VPN service, not a newly created stopped instance.
-    private suspend fun <T> service(c:Context,work:(IService)->T):T? = withContext(Dispatchers.Main) {
+    private suspend fun <T> service(c:Context,work:(IService)->T):T? {
         var bound=false
         var connection:ServiceConnection?=null
         try {
-            withTimeoutOrNull(2000L){
-                suspendCancellableCoroutine<T?>{continuation->
-                    val conn=object:ServiceConnection{
-                        override fun onServiceConnected(n:ComponentName,b:IBinder){
-                            if(continuation.isActive)continuation.resume(runCatching{work(IService.Stub.asInterface(b))}.getOrNull())
+            val binder=withContext(Dispatchers.Main){
+                withTimeoutOrNull(2000L){
+                    suspendCancellableCoroutine<IService?>{continuation->
+                        val conn=object:ServiceConnection{
+                            override fun onServiceConnected(n:ComponentName,b:IBinder){
+                                if(continuation.isActive)continuation.resume(IService.Stub.asInterface(b))
+                            }
+                            override fun onServiceDisconnected(n:ComponentName){if(continuation.isActive)continuation.resume(null)}
                         }
-                        override fun onServiceDisconnected(n:ComponentName){if(continuation.isActive)continuation.resume(null)}
+                        connection=conn
+                        bound=runCatching{c.bindService(Intent(c,VPNService::class.java).setAction(Action.SERVICE),conn,0)}.getOrDefault(false)
+                        if(!bound&&continuation.isActive)continuation.resume(null)
                     }
-                    connection=conn
-                    bound=runCatching{c.bindService(Intent(c,VPNService::class.java).setAction(Action.SERVICE),conn,0)}.getOrDefault(false)
-                    if(!bound&&continuation.isActive)continuation.resume(null)
                 }
-            }
-        } finally {if(bound)connection?.let{runCatching{c.unbindService(it)}}}
+            }?:return null
+            // A same-process Binder call runs on the caller's thread.
+            // Engine reload must never block the UI or its own Main callbacks.
+            return withContext(Dispatchers.IO){runCatching{work(binder)}.getOrNull()}
+        } finally {
+            withContext(NonCancellable+Dispatchers.Main){if(bound)connection?.let{runCatching{c.unbindService(it)}}}
+        }
     }
+    suspend fun reload(c:Context,expectedProfile:Long=Settings.selectedProfile):Boolean =
+        service(c){it.reloadSelectedProfile(expectedProfile)}==true
     suspend fun actual(c:Context,pkg:String):Int=service(c){b->
         if(b.status==Status.Started.ordinal)b.getAppliedAppRoute(pkg) else -1
     }?:-1
@@ -113,7 +122,7 @@ object QuickRouting {
                 withContext(Dispatchers.IO){
                     Settings.perAppProxyMode=mode;Settings.perAppProxyList=next
                     Settings.perAppProxyEnabled=true;Settings.dataStore.flush()
-                    Libbox.newStandaloneCommandClient().serviceReload()
+                    check(reload(c))
                 }
                 verifyRoutes(c,related.associateWith{if(vpn)1 else 0})
             }.getOrDefault(false)
@@ -126,7 +135,7 @@ object QuickRouting {
                     withContext(Dispatchers.IO){
                         Settings.perAppProxyMode=beforeMode;Settings.perAppProxyList=beforeList
                         Settings.perAppProxyEnabled=beforeEnabled;Settings.dataStore.flush()
-                        if(serverRunning(c))Libbox.newStandaloneCommandClient().serviceReload()
+                        if(serverRunning(c))check(reload(c))
                     }
                     verifyRoutes(c,related.associateWith{current})
                 }.getOrDefault(false)

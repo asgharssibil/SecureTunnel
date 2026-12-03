@@ -126,7 +126,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                                 Settings.perAppProxyMode=draft.mode;Settings.perAppProxyList=draft.packages
                                 if(draft.enabled)Settings.perAppProxyManagedMode=false
                                 Settings.perAppProxyEnabled=draft.enabled;Settings.dataStore.flush()
-                                if(running)Libbox.newStandaloneCommandClient().serviceReload()
+                                if(running)check(QuickRouting.reload(context))
                             }
                             !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(draft,it)})
                         }.getOrDefault(false)
@@ -137,7 +137,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                                     Settings.perAppProxyMode=oldMode;Settings.perAppProxyList=oldList
                                     Settings.perAppProxyManagedMode=oldManaged;Settings.perAppProxyEnabled=oldEnabled
                                     Settings.dataStore.flush()
-                                    if(QuickRouting.serverRunning(context))Libbox.newStandaloneCommandClient().serviceReload()
+                                    if(QuickRouting.serverRunning(context))check(QuickRouting.reload(context))
                                 }
                                 !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(oldEffective,it)})
                             }.getOrDefault(false)

@@ -32,6 +32,7 @@ jobs:
           git -C core submodule update --init --recursive clients/android
           test "$(git -C core/clients/android rev-parse HEAD)" = f8d872366f15945f2bde7ebd2f8c47079ff36494
           python3 overlay/full/apply.py core/clients/android
+          python3 overlay/full/verify_engine_switch.py core/clients/android
           python3 overlay/full/apply_core.py core
           gofmt -w core/option/group.go core/protocol/group/urltest.go core/route/route.go
       - name: Fetch pinned AmneziaWG native source

@@ -1,0 +1,33 @@
+"""Static integration regression checks on the actual generated Android source.
+These checks do not replace physical Android handover tests."""
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])/"app/src/main"
+base=root/"java/io/nekohasekai/sfa"
+box=(base/"bg/BoxService.kt").read_text()
+aidl=(root/"aidl/io/nekohasekai/sfa/aidl/IService.aidl").read_text()
+binder=(base/"bg/ServiceBinder.kt").read_text()
+routing=(base/"secure/QuickRouting.kt").read_text()
+store=(base/"secure/SubscriptionStore.kt").read_text()
+dashboard=(base/"compose/screen/dashboard/DashboardViewModel.kt").read_text()
+home=(base/"secure/SecureHome.kt").read_text()
+command=(base/"utils/CommandClient.kt").read_text()
+groups=(base/"compose/screen/dashboard/groups/GroupsViewModel.kt").read_text()
+assert "boolean reloadSelectedProfile(long expectedProfileId);" in aidl
+assert "override fun reloadSelectedProfile(expectedProfileId: Long): Boolean" in binder
+assert "runBlocking(Dispatchers.IO) { serviceReload0(expected) }" in box
+assert "expectedProfileId != Settings.selectedProfile" in box
+assert "guardPaused || vpnRevoked || status.value != Status.Started" in box
+assert "status.value = Status.Starting" in box
+assert "leavingDirect && !directMode" in box and "fileDescriptor !== previous" in box
+assert box.count("engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()")==2
+assert 'put("generation", engineGeneration).put("direct", directMode)' in box
+assert "withContext(Dispatchers.IO){runCatching{work(binder)}" in routing
+assert "QuickRouting.reload(context,id)&&QuickRouting.verifyProfile(context,id)" in store
+assert "Libbox.newStandaloneCommandClient().serviceReload()" not in store
+assert "status == Status.Started && !engine.direct" in dashboard
+assert "engineGeneration = if (remoteServer == null) engine.generation else 0L" in dashboard
+assert "dashboard.updateSecureEngine(generation,engine.optBoolean(" in home
+assert command.count("cachedGroups = null")>=2
+assert "sequence != groupSequence.get()" in groups
+print("Engine switching generated-source integration checks passed")

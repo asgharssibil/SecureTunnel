@@ -201,6 +201,11 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         if(running&&!busy)while(isActive){
             loadedProfile=QuickRouting.activeProfile(ctx)
             amneziaHealth=if(loadedProfile==ui.selectedProfileId)runCatching{JSONObject(QuickRouting.amneziaHealth(ctx))}.getOrDefault(JSONObject()) else JSONObject()
+            val engine=amneziaHealth.optJSONObject("_engine")
+            if(loadedProfile==ui.selectedProfileId&&loadedProfile>=0&&engine!=null){
+                val generation=engine.optLong("generation",0L)
+                if(generation>0L)dashboard.updateSecureEngine(generation,engine.optBoolean("direct"))
+            }
             val tag=amneziaHealth.keys().asSequence().firstOrNull{amneziaHealth.optJSONObject(it)?.optBoolean("direct")==true}.orEmpty()
             val sample=amneziaHealth.optJSONObject(tag)
             val now=SystemClock.elapsedRealtime();val rx=sample?.optLong("rx")?:0L;val tx=sample?.optLong("tx")?:0L
@@ -381,7 +386,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
-                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(actualAmnezia&&!awgVerified)"Native tunnel · waiting for peer" else if(singleNative&&privacy.audit==null&&nativeLatency==null)"Peer authenticated" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(nativeTag==null&&liveGroup==null&&local.rows.isNotEmpty())"VPN active · loading proxies" else if(actualAmnezia&&!awgVerified)"Native tunnel · waiting for peer" else if(singleNative&&privacy.audit==null&&nativeLatency==null)"Peer authenticated" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
                     if(profileConfirmed&&(liveGroup!=null||nativeTag!=null)){
                         val actualProtocol=local.rows.firstOrNull{it.tag==actual}?.protocol.orEmpty()
