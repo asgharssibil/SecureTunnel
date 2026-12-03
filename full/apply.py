@@ -531,7 +531,8 @@ replace(vpn_service, "    override fun openTun(options: TunOptions): Int {", """
         if (prepare(this) != null) error("VPN permission missing")
         val builder = Builder().setSession("SecureTunnel Native Direct").setMtu(plan.mtu)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
-        if (Settings.allowBypass) builder.allowBypass()
+        // Native Direct does not permit arbitrary app socket bypass.
+        // Explicit per-app routing remains under the user's control.
         for (address in plan.addresses) builder.addAddress(address.substringBeforeLast('/'), address.substringAfterLast('/').toInt())
         builder.addRoute("0.0.0.0", 0)
         // Android blocks an unconfigured address family by default. Never allow
@@ -574,6 +575,12 @@ replace(box_service, "    private fun closeService() {", """    private suspend 
         val endpoint = plan?.let { io.nekohasekai.sfa.secure.SecureEndpointResolver.resolve(service, it.endpointHost) }
         if (plan != null && endpoint == null) directReason = "Peer DNS resolution failed on physical network; using compatibility routing"
         val previous = fileDescriptor
+        // Smart mode: install the existing drop-only replacement before
+        // closing either engine. Preserve its per-app routing policy.
+        val switchingGuard = vpn != null && previous != null &&
+            (directMode || (plan != null && endpoint != null)) &&
+            SmartGuardPolicy.mode(service) == GuardMode.SMART
+        if (switchingGuard) vpn!!.establishSmartGuard()
         try {
             // Keep the original Android FD until a replacement is established.
             // No direct Internet fallback is installed on a native failure.
@@ -594,6 +601,9 @@ replace(box_service, "    private fun closeService() {", """    private suspend 
             } else {
                 commandServer.startOrReloadService(content, options)
             }
+            // The replacement is established; only now release our temporary
+            // drop FD. On failure the existing stopAndAlert policy owns cleanup.
+            if (switchingGuard) vpn?.closeSmartGuard()
         } finally {
             if (previous != null && previous !== fileDescriptor) runCatching { previous.close() }
         }
