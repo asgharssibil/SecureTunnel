@@ -36,6 +36,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.withLock
 
 private data class RoutingApp(val name:String,val pkg:String,val uid:Int,val system:Boolean,val launchable:Boolean,val internet:Boolean,val enabled:Boolean)
 
@@ -103,22 +105,47 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
         val draft=RoutingDraft(enabled,mode,selected-context.packageName,false)
         scope.launch {
             try {
-                withContext(Dispatchers.IO){
-                    // Write the same native override settings used by the VPN service.
-                    Settings.perAppProxyMode=draft.mode
-                    Settings.perAppProxyList=draft.packages
-                    if(draft.enabled)Settings.perAppProxyManagedMode=false
-                    Settings.perAppProxyEnabled=draft.enabled
-                    Settings.dataStore.flush()
+                QuickRouting.lock.withLock {
+                    withContext(NonCancellable) {
+                        val running=serviceStatus==Status.Started
+                        val bypass=draft.enabled&&(draft.mode==Settings.PER_APP_PROXY_INCLUDE||draft.packages.isNotEmpty())
+                        val flags=if(running)QuickRouting.protection(context) else -1
+                        if(running&&bypass&&(flags<0||flags and 2!=0)){
+                            message="Direct apps cannot be confirmed with lockdown on or unknown. Review system VPN settings; no change made."
+                            return@withContext
+                        }
+                        val oldEnabled=Settings.perAppProxyEnabled
+                        val oldMode=Settings.perAppProxyMode
+                        val oldList=Settings.perAppProxyList.toSet()
+                        val oldManaged=Settings.perAppProxyManagedMode
+                        val oldEffective=currentRouting()
+                        fun expected(d:RoutingDraft,p:String)=if(!d.enabled)1 else if(d.mode==Settings.PER_APP_PROXY_INCLUDE){if(p in d.packages)1 else 0}else{if(p in d.packages)0 else 1}
+                        val candidates=(draft.packages+oldEffective.packages+apps.take(1).map{it.pkg}).filter{pkg->apps.any{it.pkg==pkg}}.toSet()
+                        val applied=runCatching {
+                            withContext(Dispatchers.IO){
+                                Settings.perAppProxyMode=draft.mode;Settings.perAppProxyList=draft.packages
+                                if(draft.enabled)Settings.perAppProxyManagedMode=false
+                                Settings.perAppProxyEnabled=draft.enabled;Settings.dataStore.flush()
+                                if(running)Libbox.newStandaloneCommandClient().serviceReload()
+                            }
+                            !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(draft,it)})
+                        }.getOrDefault(false)
+                        if(applied){original=currentRouting();onBack()}
+                        else{
+                            val restored=runCatching{
+                                withContext(Dispatchers.IO){
+                                    Settings.perAppProxyMode=oldMode;Settings.perAppProxyList=oldList
+                                    Settings.perAppProxyManagedMode=oldManaged;Settings.perAppProxyEnabled=oldEnabled
+                                    Settings.dataStore.flush()
+                                    if(QuickRouting.serverRunning(context))Libbox.newStandaloneCommandClient().serviceReload()
+                                }
+                                !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(oldEffective,it)})
+                            }.getOrDefault(false)
+                            original=currentRouting()
+                            message=if(restored)"Change failed; previous route restored." else "Active route unconfirmed. Stop sensitive traffic and reconnect."
+                        }
+                    }
                 }
-                original=currentRouting()
-                if(serviceStatus==Status.Started){
-                    try{
-                        withContext(Dispatchers.IO){Libbox.newStandaloneCommandClient().serviceReload()}
-                        onBack()
-                    }catch(e:CancellationException){throw e}
-                    catch(e:Exception){message="Settings saved. Disconnect and reconnect the VPN to apply them."}
-                }else onBack()
             }catch(e:CancellationException){throw e}
             catch(e:Exception){message="Could not save routing settings. Reopen this screen and retry."}
             finally{saving=false}

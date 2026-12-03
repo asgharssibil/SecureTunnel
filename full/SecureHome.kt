@@ -318,7 +318,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel,onAdvanced:()->Unit) 
         }
         item { QuickRoutingCard(status,foreground&&resumed&&interactive) }
         item { HomePrivacyCard(privacy,running,chosen=="Balance • Round robin") }
-        item { ElevatedCard(onClick={ctx.startActivity(Intent(ctx,LeakMonitorActivity::class.java))},modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp)){Text("Live Leak Monitor",fontWeight=FontWeight.Bold);Text("Wi-Fi / mobile handover · IPv4 / IPv6 · local history",style=MaterialTheme.typography.bodySmall)}} }
+        item { ElevatedCard(onClick={ctx.startActivity(Intent(ctx,LeakMonitorActivity::class.java))},modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp)){Text("Security tests & monitoring",fontWeight=FontWeight.Bold);Text("IPv4 / IPv6 · DNS · background reminder · history",style=MaterialTheme.typography.bodySmall)}} }
         item {
             ElevatedCard(onClick={showProxies=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {

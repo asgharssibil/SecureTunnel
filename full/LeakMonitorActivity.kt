@@ -18,6 +18,8 @@ import androidx.activity.ComponentActivity
 import android.app.AlertDialog
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.work.*
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
@@ -50,7 +52,9 @@ class LeakMonitorActivity:ComponentActivity(){
     private var switches=0
     private var lastDefault=""
     private var lastPhysical=""
+    private val answered=mutableMapOf<String,Int>()
     private var warned=false
+    private var directWarned=false
     private var running=false
     private var defaultCallback:ConnectivityManager.NetworkCallback?=null
     private var physicalCallback:ConnectivityManager.NetworkCallback?=null
@@ -74,11 +78,46 @@ class LeakMonitorActivity:ComponentActivity(){
         log=txt("Network timeline and samples appear here.",13f);root.addView(log)
         history=Button(this).apply{text="Leak History";setOnClickListener{showHistory()}}
         root.addView(history)
+        root.addView(Button(this).apply{text="DNS resolver diagnostic";setOnClickListener{dnsConsent()}})
+        root.addView(Button(this).apply{text=if(BackgroundProtection.enabled(this@LeakMonitorActivity))"Background protection reminder: ON" else "Background protection reminder: OFF";setOnClickListener{backgroundToggle(this)}})
         root.addView(Button(this).apply{text="Clear local history";setOnClickListener{
             if(running)return@setOnClickListener
             AlertDialog.Builder(this@LeakMonitorActivity).setTitle("Delete local test history?").setNegativeButton("Cancel",null).setPositiveButton("Delete"){_,_->store.delete();Toast.makeText(this@LeakMonitorActivity,"History cleared",Toast.LENGTH_SHORT).show()}.show()
         }})
         root.addView(Button(this).apply{text="Back";setOnClickListener{finish()}})
+    }
+    private fun backgroundToggle(button:Button){
+        if(BackgroundProtection.enabled(this)){
+            BackgroundProtection.set(this,false);button.text="Background protection reminder: OFF";return
+        }
+        AlertDialog.Builder(this).setTitle("Expect VPN to stay connected?")
+            .setMessage("Check local Android network status periodically (at least 15 minutes; Android may delay it). Warn if a usable network is present but no default VPN is visible, including intentional disconnects. No external traffic or IP collection. Not a continuous leak test.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Enable"){_,_->
+                if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),731)
+                BackgroundProtection.set(this,true);button.text="Background protection reminder: ON"
+            }.show()
+    }
+    private fun dnsConsent(){
+        if(running){Toast.makeText(this,"Stop the current test first",Toast.LENGTH_SHORT).show();return}
+        if(!vpnDefault()){Toast.makeText(this,"Connect VPN first",Toast.LENGTH_SHORT).show();return}
+        AlertDialog.Builder(this).setTitle("DNS resolver diagnostic")
+            .setMessage("A system DNS query to whoami.akamai.net can reveal the recursive resolver address to Akamai. The result can be cached, and a resolver address alone does not establish a leak. No direct bypass is requested.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Test"){_,_->
+                lifecycleScope.launch{
+                    report.text="Checking system DNS…"
+                    val result=withContext(Dispatchers.IO){
+                        runCatching{
+                            val props=cm.getLinkProperties(cm.activeNetwork)
+                            val configured=props?.dnsServers?.joinToString{it.hostAddress.orEmpty()}.orEmpty().ifBlank{"Unknown"}
+                            val privateDns=if(Build.VERSION.SDK_INT>=28)props?.isPrivateDnsActive?.toString()?:"Unknown" else "Unknown"
+                            val resolved=InetAddress.getAllByName("whoami.akamai.net").joinToString{it.hostAddress.orEmpty()}
+                            "Configured DNS: "+configured+"\nPrivate DNS active: "+privateDns+"\nReported recursive resolver: "+resolved+"\nDiagnostic only: compare with your expected resolver. Cache and custom routing may affect this result."
+                        }.getOrElse{"DNS test inconclusive; no valid response."}
+                    }
+                    report.text=if(vpnDefault())result else "VPN state changed during DNS test; result inconclusive."
+                }
+            }.show()
     }
     private fun normalize(s:String,family:String):String? {
         val value=s.trim()
@@ -143,7 +182,7 @@ class LeakMonitorActivity:ComponentActivity(){
         physicalCallback?.let{runCatching{cm.unregisterNetworkCallback(it)}};physicalCallback=null
     }
     private fun begin(){
-        events.clear();baseline.clear();samples=0;failures=0;leaks=0;changes=0;switches=0;warned=false
+        events.clear();baseline.clear();answered.clear();samples=0;failures=0;leaks=0;changes=0;switches=0;warned=false;directWarned=false
         lastDefault="";lastPhysical="";startedAt=SystemClock.elapsedRealtime();running=true
         start.isEnabled=false;stop.isEnabled=true;history.isEnabled=false;real4.isEnabled=false;real6.isEnabled=false
         add("START","60 s test; direct reference families: "+direct.keys.joinToString().ifBlank{"none"})
@@ -160,9 +199,10 @@ class LeakMonitorActivity:ComponentActivity(){
                             if(answer==null){
                                 failures++;add(family,"No response; started +"+t+"ms")
                             }else{
+                                answered[family]=(answered[family]?:0)+1
                                 val b=baseline[family]
                                 val isDirect=direct[family]==answer
-                                if(isDirect){leaks++;add("DIRECT MATCH",family+" "+answer+"; start +"+t+"ms");alert("Direct IP match detected")}
+                                if(isDirect){leaks++;add("DIRECT MATCH",family+" "+answer+"; start +"+t+"ms");alert("Direct IP match detected",true)}
                                 else if(b==null){
                                     if(vpnDefault()){baseline[family]=answer;add(family,"Initial exit sample "+answer+"; start +"+t+"ms")}
                                     else {changes++;add("SUSPECT",family+" "+answer+" while default VPN absent; start +"+t+"ms");alert("Unexpected IP sample")}
@@ -190,9 +230,9 @@ class LeakMonitorActivity:ComponentActivity(){
             }
         }finally{c.disconnect()}
     }.getOrNull()
-    private fun alert(message:String){
-        if(warned)return
-        warned=true
+    private fun alert(message:String,confirmed:Boolean=false){
+        if(confirmed){if(directWarned)return;directWarned=true}
+        else {if(warned||directWarned)return;warned=true}
         Toast.makeText(this,message,Toast.LENGTH_LONG).show()
         if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED)return
         runCatching{
@@ -202,7 +242,7 @@ class LeakMonitorActivity:ComponentActivity(){
         }
     }
     private fun render(){
-        report.text="Requests: "+samples+" | No response: "+failures+"\nDirect IP matches: "+leaks+" | Unexpected samples: "+changes+"\nNetwork changes: "+switches+"\n"+(if(running)"Testing…" else "Test stopped")
+        report.text="Requests: "+samples+" | No response: "+failures+"\nDirect IP matches: "+leaks+" | Unexpected samples: "+changes+"\nNetwork changes: "+switches+"\n"+(if(running)"Testing…" else "Test stopped")+"\nIPv4 responses: "+(answered["IPv4"]?:0)+" | IPv6 responses: "+(answered["IPv6"]?:0)+"\n"+(if(leaks>0)"Known direct IP matched" else if(changes>0)"Unexpected samples: investigate" else if(listOf("IPv4","IPv6").any{(answered[it]?:0)==0||it !in direct})"Inconclusive: missing responses or direct IP references" else "No direct matches in sampled traffic; not proof of no leaks")
         report.setTextColor(if(leaks>0)Color.rgb(255,120,120)else if(changes>0)Color.rgb(255,204,110)else Color.WHITE)
         log.text=events.takeLast(22).joinToString("\n"){e->"+"+e.ms+"ms  "+e.kind+"  "+e.detail}
     }
@@ -215,7 +255,7 @@ class LeakMonitorActivity:ComponentActivity(){
             val old=runCatching{JSONArray(String(store.readFully(),Charsets.UTF_8))}.getOrDefault(JSONArray())
             val timeline=JSONArray()
             events.forEach{e->timeline.put(JSONObject().put("ms",e.ms).put("kind",e.kind).put("detail",e.detail))}
-            val data=JSONObject().put("at",System.currentTimeMillis()).put("samples",samples).put("failures",failures).put("directMatches",leaks).put("unexpected",changes).put("networkChanges",switches).put("timeline",timeline)
+            val data=JSONObject().put("ipv4Responses",answered["IPv4"]?:0).put("ipv6Responses",answered["IPv6"]?:0).put("at",System.currentTimeMillis()).put("samples",samples).put("failures",failures).put("directMatches",leaks).put("unexpected",changes).put("networkChanges",switches).put("timeline",timeline)
             val next=JSONArray().put(data)
             for(i in 0 until minOf(old.length(),9))next.put(old.getJSONObject(i))
             val output=store.startWrite()
@@ -233,4 +273,35 @@ class LeakMonitorActivity:ComponentActivity(){
         }.setNegativeButton("Close",null).show()
     }
     override fun onDestroy(){finishTest("Activity closed");super.onDestroy()}
+}
+
+
+object BackgroundProtection {
+    private const val KEY="secure-background-protection"
+    fun enabled(c:Context)=c.getSharedPreferences(KEY,Context.MODE_PRIVATE).getBoolean("enabled",false)
+    fun set(c:Context,on:Boolean){
+        c.getSharedPreferences(KEY,Context.MODE_PRIVATE).edit().putBoolean("enabled",on).apply()
+        val w=WorkManager.getInstance(c)
+        if(on)w.enqueueUniquePeriodicWork(KEY,ExistingPeriodicWorkPolicy.UPDATE,
+            PeriodicWorkRequestBuilder<ProtectionReminderWorker>(15,TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build()).build())
+        else w.cancelUniqueWork(KEY)
+    }
+}
+class ProtectionReminderWorker(c:Context,p:WorkerParameters):CoroutineWorker(c,p){
+    override suspend fun doWork():Result {
+        val c=applicationContext
+        if(!BackgroundProtection.enabled(c))return Result.success()
+        val cm=c.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cap=cm.getNetworkCapabilities(cm.activeNetwork)
+        if(cap!=null&&cap.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)&&!cap.hasTransport(NetworkCapabilities.TRANSPORT_VPN)){
+            if(Build.VERSION.SDK_INT<33||c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED){
+                val manager=c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if(Build.VERSION.SDK_INT>=26)manager.createNotificationChannel(NotificationChannel("secure_protection_reminder","VPN protection reminders",NotificationManager.IMPORTANCE_HIGH))
+                manager.notify(720,NotificationCompat.Builder(c,"secure_protection_reminder").setSmallIcon(android.R.drawable.ic_dialog_alert)
+                    .setContentTitle("VPN transport not detected").setContentText("Check SecureTunnel. This is a local status check, not a leak result.").setAutoCancel(true).build())
+            }
+        }
+        return Result.success()
+    }
 }

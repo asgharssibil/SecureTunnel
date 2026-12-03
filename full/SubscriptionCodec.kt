@@ -72,7 +72,7 @@ object SubscriptionCodec {
         val host=requireNotNull(u.host)
         val user=requireNotNull(u.userInfo)
         fun q(k:String)=u.getQueryParameter(k).orEmpty()
-        require(q("allowInsecure") !in listOf("1","true") && q("insecure") !in listOf("1","true"))
+        require(q("allowInsecure").lowercase() !in listOf("1","true") && q("insecure").lowercase() !in listOf("1","true"))
         val o=when(scheme) {
             "vless" -> {
                 require(q("encryption").isBlank() || q("encryption")=="none")
@@ -92,7 +92,7 @@ object SubscriptionCodec {
     fun parseBody(raw:String): Result {
         require(raw.length<=8_000_000)
         var s=raw.trim().removePrefix("\uFEFF").trim()
-        if(!s.startsWith("{")&&!s.startsWith("[")&&!s.contains("://")) s=decoded(s).trim()
+        if(!s.startsWith("{")&&!s.startsWith("[")&&!s.contains("://")) s=decoded(s).trim().removePrefix("\uFEFF").trim()
         if(s.startsWith("{") || s.startsWith("[")) {
             val j=JSONTokener(s).nextValue()
             if(j is JSONObject) {

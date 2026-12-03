@@ -110,11 +110,12 @@ private class SecureUpdater(private val activity:Activity) {
         require(tag=="v$version" && VERSION.matches(version))
         val assets=release.getJSONArray("assets")
         val manifestUrl="https://github.com/$REPO/releases/download/$tag/update.json"
-        if((0 until assets.length()).none{assets.getJSONObject(it).optString("browser_download_url")==manifestUrl})return null
+        require((0 until assets.length()).any{assets.getJSONObject(it).optString("browser_download_url")==manifestUrl}){"Release manifest missing"}
         val u=ReleaseUpdate.parse(json(manifestUrl))
         require(u.name==version && (0 until assets.length()).any{
             val a=assets.getJSONObject(it)
-            a.optString("browser_download_url")==u.url()&&a.optLong("size")==u.size
+            a.optString("browser_download_url")==u.url()&&a.optLong("size")==u.size&&
+                a.optString("digest").let{it.isBlank()||it.equals("sha256:"+u.hash,true)}
         })
         if(!validNewer(u)) {prefs.edit().remove("required").apply();return null}
         prefs.edit().putString("required",u.json().toString()).apply()

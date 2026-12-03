@@ -28,7 +28,7 @@ import kotlin.coroutines.resume
 
 object QuickRouting {
     const val CHROME="com.android.chrome"
-    private val lock=Mutex()
+    internal val lock=Mutex()
     private fun prefs(c:Context)=c.getSharedPreferences("quick_routing",Context.MODE_PRIVATE)
     fun favorites(c:Context):Set<String> = prefs(c).getStringSet("favorites",setOf(CHROME))?.toSet()?:setOf(CHROME)
     fun saveFavorites(c:Context,values:Set<String>){prefs(c).edit().putStringSet("favorites",values.toSet()).apply()}
@@ -66,11 +66,24 @@ object QuickRouting {
     suspend fun actual(c:Context,pkg:String):Int=service(c){b->
         if(b.status==Status.Started.ordinal)b.getAppliedAppRoute(pkg) else -1
     }?:-1
+    suspend fun protection(c:Context):Int=service(c){it.protectionFlags}?:-1
+    suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
+    suspend fun verifyRoutes(c:Context,expected:Map<String,Int>):Boolean {
+        repeat(8) {
+            if(service(c){b->b.status==Status.Started.ordinal && expected.all{(pkg,route)->b.getAppliedAppRoute(pkg)==route}}==true)return true
+            delay(350)
+        }
+        return false
+    }
     suspend fun set(c:Context,pkg:String,vpn:Boolean):String=lock.withLock {
         if(pkg==c.packageName)return@withLock "Cannot change SecureTunnel's own route."
         Settings.dataStore.initialize()
         if(Settings.perAppProxyManagedMode)return@withLock "Disable managed routing in Split Tunneling first."
         val current=actual(c,pkg)
+        if(!vpn){
+            val flags=protection(c)
+            if(flags<0 || flags and 2!=0)return@withLock "Direct routing blocked: Android lockdown on or unknown. Review system VPN settings first."
+        }
         if(current<0)return@withLock "Connect the VPN first. Quick routing is unavailable while disconnected or Smart guard is paused."
         if(current==(if(vpn)1 else 0)&&configuredVpn(pkg)==vpn)return@withLock "Route already applied."
         val beforeEnabled=Settings.perAppProxyEnabled
@@ -85,31 +98,31 @@ object QuickRouting {
         val add=if(mode==Settings.PER_APP_PROXY_INCLUDE)vpn else !vpn
         val next=if(add)selected+related else selected-related
         if(mode==Settings.PER_APP_PROXY_INCLUDE&&next.isEmpty())return@withLock "Keep at least one VPN app selected in Include mode."
-        try {
-            withContext(Dispatchers.IO){
-                Settings.perAppProxyMode=mode
-                Settings.perAppProxyList=next
-                Settings.perAppProxyEnabled=true
-                Settings.dataStore.flush()
-                Libbox.newStandaloneCommandClient().serviceReload()
+        withContext(NonCancellable) {
+            val success=runCatching {
+                withContext(Dispatchers.IO){
+                    Settings.perAppProxyMode=mode;Settings.perAppProxyList=next
+                    Settings.perAppProxyEnabled=true;Settings.dataStore.flush()
+                    Libbox.newStandaloneCommandClient().serviceReload()
+                }
+                verifyRoutes(c,related.associateWith{if(vpn)1 else 0})
+            }.getOrDefault(false)
+            if(success) {
+                if(!vpn && protection(c).let{it<0||it and 2!=0})
+                    "Direct route configured, but lockdown is on or unknown. Internet not verified."
+                else "Route confirmed: "+if(vpn)"VPN (exit IP not tested)" else "Direct (real IP may be exposed)"
+            } else {
+                val restored=runCatching{
+                    withContext(Dispatchers.IO){
+                        Settings.perAppProxyMode=beforeMode;Settings.perAppProxyList=beforeList
+                        Settings.perAppProxyEnabled=beforeEnabled;Settings.dataStore.flush()
+                        if(serverRunning(c))Libbox.newStandaloneCommandClient().serviceReload()
+                    }
+                    verifyRoutes(c,related.associateWith{current})
+                }.getOrDefault(false)
+                if(restored)"Route change failed; previous active route confirmed."
+                else "Active route unconfirmed. Stop sensitive traffic and reconnect to verify."
             }
-            val applied=actual(c,pkg)
-            if(applied==(if(vpn)1 else 0))return@withLock "Applied: "+if(vpn)"VPN" else "Direct (real IP)"
-            // If the engine did not confirm a changed TUN, restore the saved settings.
-            // Do not silently reconnect a stopped VPN.
-            withContext(Dispatchers.IO){
-                Settings.perAppProxyMode=beforeMode;Settings.perAppProxyList=beforeList
-                Settings.perAppProxyEnabled=beforeEnabled;Settings.dataStore.flush()
-                if(applied>=0)runCatching{Libbox.newStandaloneCommandClient().serviceReload()}
-            }
-            "Route not confirmed; previous configuration restored. Check connection."
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){
-            withContext(Dispatchers.IO){
-                Settings.perAppProxyMode=beforeMode;Settings.perAppProxyList=beforeList
-                Settings.perAppProxyEnabled=beforeEnabled;Settings.dataStore.flush()
-            }
-            "Could not apply route. Reconnect and check Split Tunneling."
         }
     }
 }

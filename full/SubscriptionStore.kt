@@ -45,7 +45,7 @@ class SubscriptionStore(private val context:Context) {
             val c=url.openConnection() as HttpURLConnection
             try {
                 c.connectTimeout=15000;c.readTimeout=20000;c.instanceFollowRedirects=false;c.useCaches=false
-                c.setRequestProperty("User-Agent","SecureTunnel/0.7.0 sing-box")
+                c.setRequestProperty("User-Agent","SecureTunnel/"+(context.packageManager.getPackageInfo(context.packageName,0).versionName?:"unknown")+" sing-box")
                 val code=c.responseCode
                 if(code in 300..399) { url=URL(url,c.getHeaderField("Location") ?: error("Missing redirect")); return@repeat }
                 require(code in 200..299){"Subscription server returned HTTP $code"}
@@ -89,7 +89,9 @@ class SubscriptionStore(private val context:Context) {
         }
         val item=old.copy(count=result.count,skipped=result.skipped,updated=System.currentTimeMillis(),generated=result.generated)
         save(items.map{if(it.id==id)item else it});
-        if(contentChanged&&Settings.selectedProfile==profile.id) runCatching { Libbox.newStandaloneCommandClient().serviceReload() }
+        if(contentChanged&&Settings.selectedProfile==profile.id&&QuickRouting.serverRunning(context)) {
+            QuickRouting.lock.withLock { runCatching { Libbox.newStandaloneCommandClient().serviceReload() } }
+        }
         item
     }}
     suspend fun setAuto(id:String,enabled:Boolean)=withContext(Dispatchers.IO){mutex.withLock{save(list().map{if(it.id==id)it.copy(auto=enabled&&it.url.isNotEmpty()) else it});schedule(context)}}

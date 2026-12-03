@@ -68,14 +68,14 @@ class SubscriptionActivity:ComponentActivity(){
     private fun importNow()=runTask{
         val item=store.add(name,input)
         input="";name=""
-        message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Selected in VPN dashboard."
+        message="Imported ${item.count} servers · ${item.skipped} unsupported/invalid entries skipped. Use Select to choose it in the VPN dashboard."
     }
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(){
         Scaffold(topBar={TopAppBar(title={Text("Subscriptions")},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 item{
-                    Text("SECURETUNNEL  /  v0.4.0",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+                    Text("SECURETUNNEL",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                     Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                     Text("${data.size} subscriptions · ${data.sumOf{it.count}} imported servers")
                     AnimatedVisibility(busy){LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))}

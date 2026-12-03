@@ -168,7 +168,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         if(visible&&status==Status.Stopped&&state.restoreNeeded&&!state.restoreDismissed)state.restorePrompt=true
         if(status!=Status.Stopped)state.restorePrompt=false
     }
-    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.refresh){
+    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.physicalNetwork,state.refresh){
         state.audit=null
         if(!running){state.progress="Connect VPN to check exit";return@LaunchedEffect}
         if(!state.consent){state.progress="Enable automatic exit check";return@LaunchedEffect}
@@ -180,7 +180,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         if(n==null){state.progress="No VPN network detected; check skipped";return@LaunchedEffect}
         try {
             val report=withContext(Dispatchers.IO){checkExit(cm,n)}
-            state.audit=report;state.progress="Exit sample verified over VPN network"
+            state.audit=report;state.progress="Exit sampled on VPN network; profile routing may differ"
         }catch(e:CancellationException){throw e}
         catch(e:Exception){state.progress="Exit check unavailable. Tap Refresh to retry."}
     }
@@ -251,7 +251,12 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             if(audit!=null&&!mismatch&&audit.timezone.isNotBlank()&&state.deviceZone==audit.timezone)Text("Timezone IDs match",color=MaterialTheme.colorScheme.primary)
             if(state.originalZone.isNotBlank())Text("Before VPN: ${state.originalZone} · Automatic: ${when(state.originalAutomatic){1->"On";0->"Off";else->"Unknown"}}",style=MaterialTheme.typography.bodySmall)
             if(!running&&state.restoreNeeded)Text("Restore the saved timezone and automatic setting.",color=MaterialTheme.colorScheme.error,fontWeight=FontWeight.Bold)
-            TextButton(onClick={context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))}){Text("Change / restore timezone")}
+            TextButton(onClick={context.startActivity(Intent(Settings.ACTION_DATE_SETTINGS))}){Text(if(!running&&state.restoreNeeded)"Restore saved timezone" else "Open timezone settings")}
+            Text("Android requires manual changes; the original timezone is retained until restored.",style=MaterialTheme.typography.bodySmall)
+            val locale=java.util.Locale.getDefault()
+            Text("Language / region: "+locale.toLanguageTag())
+            if(audit!=null&&locale.country.isNotBlank()&&audit.country.isNotBlank()&&!locale.country.equals(audit.country,true))
+                Text("Region differs from sampled exit country (not proof of a leak).",style=MaterialTheme.typography.bodySmall)
             Text("Location services: "+when(state.location){true->"On";false->"Off";null->"Unknown"})
             TextButton(onClick={context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))}){Text("Location settings")}
             HorizontalDivider()
