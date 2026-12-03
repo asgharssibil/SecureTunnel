@@ -239,7 +239,7 @@ import kotlinx.coroutines.sync.withLock""")
 replace(box_service, "    private val status = MutableLiveData(Status.Stopped)", """    private val engineLock = Mutex()
     @Volatile private var guardPaused = false
     private val status = MutableLiveData(Status.Stopped)""")
-replace(box_service, "(if (vpn.isLockdownEnabled()) 2 else 0) }.getOrDefault(-1)", "(if (vpn.isLockdownEnabled()) 2 else 0) or (if (guardPaused && vpn.smartGuardHeld && status.value == Status.Stopped) 4 else 0) }.getOrDefault(-1)")
+replace(box_service, "(if (vpn.isLockdownEnabled()) 2 else 0) }.getOrDefault(-1)", "(if (vpn.isLockdownEnabled()) 2 else 0) or (if (guardPaused && (service as? VPNService)?.smartGuardHeld == true && status.value == Status.Stopped) 4 else 0) }.getOrDefault(-1)")
 replace(box_service, "                if (idle) {\n                    commandServer.pause()", "                if (guardPaused || status.value != Status.Started || !::commandServer.isInitialized) continue\n                if (idle) {\n                    commandServer.pause()")
 replace(box_service, """                    Action.SERVICE_CLOSE -> {
                         stopService()
@@ -318,7 +318,7 @@ replace(box_service, """                status.value = Status.Stopped
         }
     }
 
-    private fun closeEngineForGuard() {
+    private suspend fun closeEngineForGuard() {
         val pfd = fileDescriptor
         fileDescriptor = null
         runCatching { pfd?.close() }
