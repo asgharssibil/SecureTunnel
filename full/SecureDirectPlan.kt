@@ -21,27 +21,35 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
             return b.joinToString(""){(it.toInt() and 255).toString(16).padStart(2,'0')}
         }
         private fun keys(j:JSONObject,allowed:Set<String>)=j.keys().asSequence().all{it in allowed}
-        fun from(raw:String):SecureDirectPlan?=runCatching {
+        fun evaluate(raw:String):Pair<SecureDirectPlan?,String>{
+            var reason="Profile is not a supported generated native configuration"
+            return try {
             val j=JSONObject(raw)
             require(keys(j,setOf("log","dns","inbounds","outbounds","endpoints","route")))
+            reason="Native Direct requires a single WireGuard or AmneziaWG endpoint"
             val es=j.getJSONArray("endpoints");require(es.length()==1)
             val ep=es.getJSONObject(0);require(ep.getString("type")=="wireguard"&&!ep.optBoolean("system"))
             require(keys(ep,setOf("type","tag","system","address","private_key","mtu","listen_port","peers","amnezia")))
             val tag=ep.getString("tag");require(tag.isNotBlank()&&tag.length<=100&&!tag.contains('\n'))
+            reason="Unsupported interface address or IP family"
             val addresses=arr(ep,"address");require(addresses.isNotEmpty()&&addresses.all{
                 val ip=it.substringBeforeLast('/');val bits=it.substringAfterLast('/').toIntOrNull()
                 numeric(ip)&&bits!=null&&bits in 0..(if(ip.contains(':'))128 else 32)
             })
             require(addresses.any{!it.substringBefore('/').contains(':')})
             val ipv6=addresses.any{it.substringBefore('/').contains(':')}
+            reason="Native Direct requires one peer with supported fields"
             val peers=ep.getJSONArray("peers");require(peers.length()==1)
             val peer=peers.getJSONObject(0)
             require(keys(peer,setOf("address","port","public_key","pre_shared_key","allowed_ips","persistent_keepalive_interval")))
+            reason="Partial-tunnel AllowedIPs require compatibility routing"
             val allowed=arr(peer,"allowed_ips")
             require("0.0.0.0/0" in allowed&&(!ipv6||"::/0" in allowed))
             require(allowed.all{p->numeric(p.substringBeforeLast('/'))&&p.substringAfterLast('/').toIntOrNull()?.let{it in 0..(if(p.contains(':'))128 else 32)}==true})
+            reason="Server hostname or invalid endpoint IP requires compatibility routing"
             val host=peer.getString("address");require(numeric(host))
             val port=peer.getInt("port");require(port in 1..65535)
+            reason="Custom or mixed server groups require compatibility routing"
             val out=j.getJSONArray("outbounds");require(out.length()==3)
             val groups=(0 until out.length()).map{out.getJSONObject(it)}.associateBy{it.getString("tag")}
             val selector=groups.getValue("Select server")
@@ -52,15 +60,18 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
                 val o=groups.getValue(g)
                 require(o.getString("type")=="urltest"&&arr(o,"outbounds")==listOf(tag)&&keys(o,setOf("type","tag","outbounds","url","interval","tolerance","strategy","idle_timeout")))
             }
+            reason="Custom routing rules require compatibility routing"
             val route=j.getJSONObject("route")
             require(keys(route,setOf("auto_detect_interface","default_domain_resolver","rules","final"))&&route.getBoolean("auto_detect_interface")&&route.getString("final")=="Select server"&&route.getString("default_domain_resolver")=="bootstrap")
             val rules=route.getJSONArray("rules");require(rules.length()==2)
             require(rules.getJSONObject(0).length()==1&&rules.getJSONObject(0).optString("action")=="sniff")
             require(rules.getJSONObject(1).length()==2&&rules.getJSONObject(1).optString("action")=="hijack-dns"&&rules.getJSONObject(1).optString("protocol")=="dns")
+            reason="Custom inbound or HTTP proxy requires compatibility routing"
             val ins=j.getJSONArray("inbounds");require(ins.length()==1)
             val inbound=ins.getJSONObject(0)
             require(inbound.getString("type")=="tun"&&inbound.getString("tag")=="tun-in"&&inbound.getBoolean("auto_route")&&inbound.getBoolean("strict_route"))
             require(keys(inbound,setOf("type","tag","address","auto_route","strict_route","stack")))
+            reason="Custom DNS or encrypted DNS requires compatibility routing"
             val dnsRoot=j.getJSONObject("dns");require(keys(dnsRoot,setOf("servers","final","strategy"))&&dnsRoot.getString("final")=="remote")
             val ds=dnsRoot.getJSONArray("servers");require(ds.length()>=2)
             val bootstrap=ds.getJSONObject(0);require(bootstrap.length()==2&&bootstrap.optString("type")=="local"&&bootstrap.optString("tag")=="bootstrap")
@@ -75,6 +86,7 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
                 dns.add(ip)
             }
             require(dns.isNotEmpty())
+            reason="Unsupported MTU or native client parameters"
             val mtu=ep.optInt("mtu",1280);require(mtu in (if(ipv6)1280 else 576)..9000)
             val ipc=StringBuilder()
             fun line(k:String,v:String){
@@ -95,7 +107,12 @@ data class SecureDirectPlan(val tag:String,val addresses:List<String>,val dns:Li
             for(p in allowed)line("allowed_ip",p)
             val keep=peer.optInt("persistent_keepalive_interval",0);require(keep in 0..65535)
             line("persistent_keepalive_interval",keep.toString())
-            SecureDirectPlan(tag,addresses,dns,mtu,ipc.toString(),ipv6)
-        }.getOrNull()
+            SecureDirectPlan(tag,addresses,dns,mtu,ipc.toString(),ipv6) to "Native Direct eligible"
+            }catch(_:Exception){
+                // Only constant reason strings leave this parser. Never expose input or UAPI.
+                null to reason
+            }
+        }
+        fun from(raw:String):SecureDirectPlan?=evaluate(raw).first
     }
 }

@@ -556,15 +556,21 @@ replace(vpn_service, "    override fun openTun(options: TunOptions): Int {", """
     }
 
     override fun openTun(options: TunOptions): Int {""")
-replace(box_service, "    @Volatile private var loadedProfileId = -1L", "    @Volatile private var loadedProfileId = -1L\n    @Volatile private var directMode = false\n    @Volatile private var vpnRevoked = false")
-replace(box_service, 'runCatching { Libbox.secureAmneziaHealth() }.getOrDefault("{}")', 'runCatching { if (directMode) Libbox.secureDirectHealth() else Libbox.secureAmneziaHealth() }.getOrDefault("{}")')
+replace(box_service, "    @Volatile private var loadedProfileId = -1L", "    @Volatile private var loadedProfileId = -1L\n    @Volatile private var directMode = false\n    @Volatile private var directReason = \"Not evaluated\"\n    @Volatile private var vpnRevoked = false")
+replace(box_service, 'runCatching { Libbox.secureAmneziaHealth() }.getOrDefault("{}")', 'runCatching { org.json.JSONObject(if (directMode) Libbox.secureDirectHealth() else Libbox.secureAmneziaHealth()).put("_engine", org.json.JSONObject().put("reason", directReason)).toString() }.getOrDefault("{}")')
 # The two normal start/reload call sites retain their existing override options.
 s=box_service.read_text()
 assert s.count("commandServer.startOrReloadService(")==2
 box_service.write_text(s.replace("commandServer.startOrReloadService(","startSecureEngine("))
 replace(box_service, "    private fun closeService() {", """    private fun startSecureEngine(content: String, options: OverrideOptions) {
         val vpn = service as? VPNService
-        val plan = if (vpn != null && !Settings.autoRedirect && !Settings.systemProxyEnabled) io.nekohasekai.sfa.secure.SecureDirectPlan.from(content) else null
+        // systemProxyEnabled is a preference, default true, not proof of an
+        // actual HTTP proxy. The plan itself rejects an HTTP proxy inbound.
+        val evaluation = if (vpn == null) null to "VPN service required"
+            else if (Settings.autoRedirect) null to "Auto Redirect requires compatibility routing"
+            else io.nekohasekai.sfa.secure.SecureDirectPlan.evaluate(content)
+        val plan = evaluation.first
+        directReason = evaluation.second
         val previous = fileDescriptor
         try {
             // Keep the original Android FD until a replacement is established.
@@ -582,6 +588,7 @@ replace(box_service, "    private fun closeService() {", """    private fun star
                     override fun protectSocket(fd: Int): Boolean = vpn.protect(fd)
                 })
                 directMode = true
+                directReason = "Native Direct active"
             } else {
                 commandServer.startOrReloadService(content, options)
             }
@@ -610,3 +617,6 @@ replace(monitor, "            defaultNetwork = it\n            checkDefaultInter
             if (changed) CoroutineScope(Dispatchers.IO).launch {
                 runCatching { io.nekohasekai.libbox.Libbox.secureDirectRebind() }
             }""")
+
+# v0.12.5: bounded VPN-only startup probe, independent of automatic server ranking.
+shutil.copy2(overlay / "SecureConnectionProbe.kt", dest / "SecureConnectionProbe.kt")
