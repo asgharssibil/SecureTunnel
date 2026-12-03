@@ -160,6 +160,8 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var revision by remember{mutableIntStateOf(0)}
     var sort by remember{mutableStateOf(false)}
     var loadedProfile by remember{mutableStateOf(-1L)}
+    var amneziaHealth by remember{mutableStateOf(JSONObject())}
+    var showHandoff by remember{mutableStateOf(false)}
     var localProfile by remember{mutableStateOf(-1L)}
     val profileConfirmed=running&&!busy&&loadedProfile==ui.selectedProfileId&&loadedProfile>=0&&localProfile==loadedProfile
     val liveGroup=if(profileConfirmed) groupUi.groups.firstOrNull{g->
@@ -168,7 +170,12 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val chosen=liveGroup?.selected ?: local.selected
     val autoGroup=groupUi.groups.firstOrNull{it.tag==chosen}
     val actual=if(chosen=="Balance • Round robin") "" else autoGroup?.selected ?: chosen
-    val actualDelay=if(running && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
+    val actualAmnezia=profileConfirmed&&liveGroup!=null&&local.rows.any{it.tag==actual&&it.protocol.startsWith("AMNEZIAWG")}
+    val awgStats=if(actualAmnezia)amneziaHealth.optJSONObject(actual) else null
+    val handshake=awgStats?.optLong("handshake",0L)?:0L
+    val handshakeAge=if(handshake>0)(System.currentTimeMillis()/1000L-handshake).coerceAtLeast(0) else Long.MAX_VALUE
+    val awgVerified=actualAmnezia&&handshakeAge<=180
+    val actualDelay=if(profileConfirmed && (!actualAmnezia||awgVerified) && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
     val selectedSub=subs.firstOrNull{it.profileId==ui.selectedProfileId}
     LaunchedEffect(status) { groupsVm.updateServiceStatus(status) }
     LaunchedEffect(ui.selectedProfileId,status,revision) {
@@ -179,9 +186,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         localProfile=id
     }
     LaunchedEffect(status,ui.selectedProfileId,revision,busy){
-        loadedProfile=-1L
+        loadedProfile=-1L;amneziaHealth=JSONObject()
         if(running&&!busy)while(isActive){
             loadedProfile=QuickRouting.activeProfile(ctx)
+            amneziaHealth=if(loadedProfile==ui.selectedProfileId)runCatching{JSONObject(QuickRouting.amneziaHealth(ctx))}.getOrDefault(JSONObject()) else JSONObject()
             delay(2000)
         }
     }
@@ -267,7 +275,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     }
     val allowMotion=running&&foreground&&resumed&&interactive&&!systemSaver&&energyMode!=EnergyMode.SAVER&&!showProxies&&!showProfiles&&!showAdd&&!showEnergy
     val frameInterval=if(energyMode==EnergyMode.PERFORMANCE)40L else 80L
-    val privacy=rememberHomePrivacy(status,foreground&&resumed&&interactive,ui.selectedProfileId,chosen+"|"+actual)
+    val privacy=rememberHomePrivacy(if(running&&!profileConfirmed)Status.Starting else status,foreground&&resumed&&interactive,ui.selectedProfileId,chosen+"|"+actual)
     LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
@@ -338,13 +346,26 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
-                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(actualAmnezia&&!awgVerified)"AmneziaWG · waiting for peer" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
                     if(profileConfirmed&&liveGroup!=null){
                         val actualProtocol=local.rows.firstOrNull{it.tag==actual}?.protocol.orEmpty()
                         Text(if(chosen=="Balance • Round robin")"Multiple eligible servers" else listOf(actualProtocol,displayTag(actual)).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
-                    Text(if(running&&!profileConfirmed)"Checking loaded profile…" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(if(actualAmnezia&&!awgVerified)"No recent native handshake" else if(running&&!profileConfirmed)"Checking loaded profile…" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()){
+                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    if(actualAmnezia){
+                        Text("AmneziaWG native status",fontWeight=FontWeight.Bold)
+                        Text(if(awgVerified)"Authenticated peer handshake · ${handshakeAge}s ago" else if(handshake>0)"Last handshake ${handshakeAge}s ago; current connection unverified" else "Waiting for authenticated peer handshake",color=if(awgVerified)accent else MaterialTheme.colorScheme.error)
+                        awgStats?.let{Text("Peer RX ${it.optLong("rx")} B · TX ${it.optLong("tx")} B",style=MaterialTheme.typography.bodySmall)}
+                        Text("Handshake confirms peer authentication, not Internet reachability. Verify exit IP and browser traffic.",style=MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick={showHandoff=true},enabled=!transition&&!busy,modifier=Modifier.fillMaxWidth()){Text("Switch to another VPN")}
                 }
             }
         }
@@ -410,6 +431,12 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             }
         }
     }
+    if(showHandoff)AlertDialog(onDismissRequest={showHandoff=false},title={Text("Switch to another VPN?")},text={Text("SecureTunnel will release its tunnel and local Smart Guard. Your real IP may be exposed until another VPN connects. If Android Always-on or Block connections without VPN is enabled for SecureTunnel, change it in the Android VPN settings. These system protections are never turned off automatically.")},
+        confirmButton={TextButton(onClick={
+            showHandoff=false
+            SmartGuardPolicy.handoff(ctx)
+            ctx.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))
+        }){Text("Release & open VPN settings")}},dismissButton={TextButton(onClick={showHandoff=false}){Text("Keep protection")}})
     if(showEnergy) EnergySheet(status,ui){energyMode=EnergyPolicy.mode(ctx);showEnergy=false}
     if(showProfiles) ModalBottomSheet(onDismissRequest={showProfiles=false}) {
         Column(Modifier.padding(horizontal=18.dp,vertical=8.dp)) {

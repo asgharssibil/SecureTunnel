@@ -154,6 +154,6 @@ object SubscriptionCodec {
         }else dnsServers.put(JSONObject().put("type","https").put("tag","remote").put("server","1.1.1.1").put("detour","Select server"))
         val dns=JSONObject().put("servers",dnsServers).put("final","remote")
         val route=JSONObject().put("auto_detect_interface",true).put("default_domain_resolver","bootstrap").put("rules",JSONArray().put(JSONObject().put("action","sniff")).put(JSONObject().put("protocol","dns").put("action","hijack-dns"))).put("final","Select server")
-        return Result(JSONObject().put("log",JSONObject().put("level","warn")).put("dns",dns).put("inbounds",JSONArray().put(tun)).put("outbounds",out).apply{if(endpoints.length()>0)put("endpoints",endpoints)}.put("route",route).toString(2),nodes.size,skipped,true)
+        return Result(WireConfig.runtimeConfig(JSONObject().put("log",JSONObject().put("level","warn")).put("dns",dns).put("inbounds",JSONArray().put(tun)).put("outbounds",out).apply{if(endpoints.length()>0)put("endpoints",endpoints)}.put("route",route).toString(2)),nodes.size,skipped,true)
     }
 }

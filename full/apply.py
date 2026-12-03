@@ -492,3 +492,22 @@ replace(box_service, """        status.value = Status.Stopping
         val vpn""", """        loadedProfileId = -1L
         status.value = Status.Stopping
         val vpn""")
+
+
+# v0.12.3: real handshake status and explicit hand-off to a different VPN.
+replace(aidl, "long getActiveProfileId();", "long getActiveProfileId();\n  String getAmneziaHealth();")
+replace(binder, "private val activeProfile: () -> Long = { -1L })", "private val activeProfile: () -> Long = { -1L }, private val amneziaHealth: () -> String = { \"{}\" })")
+replace(binder, "    override fun getActiveProfileId(): Long", "    override fun getAmneziaHealth(): String = amneziaHealth()\n\n    override fun getActiveProfileId(): Long")
+replace(box_service, """        if (status.value == Status.Started && !guardPaused) loadedProfileId else -1L
+    })""", """        if (status.value == Status.Started && !guardPaused) loadedProfileId else -1L
+    }, amneziaHealth = {
+        if (status.value == Status.Started && loadedProfileId >= 0L && !guardPaused) runCatching { Libbox.secureAmneziaHealth() }.getOrDefault("{}") else "{}"
+    })""")
+replace(box_service, "                    SmartGuardPolicy.RELEASE -> {", """                    SmartGuardPolicy.HANDOFF -> {
+                        if (guardPaused && status.value == Status.Stopped) releasePausedGuard()
+                        else if (status.value == Status.Started) stopService(force = true)
+                    }
+                    SmartGuardPolicy.RELEASE -> {""")
+replace(box_service, "                    addAction(SmartGuardPolicy.RELEASE)", "                    addAction(SmartGuardPolicy.RELEASE)\n                    addAction(SmartGuardPolicy.HANDOFF)")
+# Older imported IPv4-only generated configs receive the same DNS-family repair on reload/start.
+replace(box_service, "val content = File(profile.typed.path).readText()", "val content = io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText())")

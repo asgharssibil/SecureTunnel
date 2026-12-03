@@ -70,6 +70,7 @@ object QuickRouting {
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
     suspend fun activeProfile(c:Context):Long=service(c){it.activeProfileId}?:-1L
+    suspend fun amneziaHealth(c:Context):String=service(c){it.amneziaHealth}?:"{}"
     suspend fun verifyProfile(c:Context,id:Long):Boolean {
         repeat(12){
             if(service(c){it.status==Status.Started.ordinal&&it.activeProfileId==id}==true)return true

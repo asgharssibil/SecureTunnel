@@ -119,6 +119,25 @@ object WireConfig {
         require(result.isNotEmpty()){"No native client config in export; export AmneziaWG/WireGuard .conf"}
         return result
     }
+    /** Do not mutate arbitrary native profiles or remove the IPv6 capture routes. */
+    fun runtimeConfig(raw:String):String {
+        if(raw.isBlank())return raw
+        val j=runCatching{JSONObject(raw)}.getOrNull()?:return raw
+        val route=j.optJSONObject("route")?:return raw
+        val dns=j.optJSONObject("dns")?:return raw
+        val e=j.optJSONArray("endpoints")?:return raw
+        val o=j.optJSONArray("outbounds")?:return raw
+        if(route.optString("final")!="Select server"||dns.optString("final")!="remote"||e.length()==0)return raw
+        if((0 until o.length()).any{o.optJSONObject(it)?.optString("type") !in setOf("selector","urltest")})return raw
+        val ipv4Only=(0 until e.length()).all{i->
+            val ep=e.optJSONObject(i)?:return@all false
+            val addresses=ep.optJSONArray("address")?:return@all false
+            ep.optString("type")=="wireguard"&&addresses.length()>0&&(0 until addresses.length()).all{!addresses.optString(it).contains(':')}
+        }
+        if(!ipv4Only||dns.has("strategy"))return raw
+        dns.put("strategy","ipv4_only")
+        return j.toString()
+    }
     fun parse(raw:String):List<Pair<String,JSONObject>>? {
         var s=raw.trim().removePrefix("\uFEFF").trim()
         val scheme=s.substringBefore("://","").lowercase(Locale.ROOT)

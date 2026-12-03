@@ -119,3 +119,11 @@ replace("transport/wireguard/port.go", "func (e *Endpoint) WritePackets(packets 
         for _,p:=range packets{if len(p)>0{if err:=q.queueAmnezia(p);err!=nil{return err}}}
         return nil
     }""")
+
+
+# v0.12.3: export native Amnezia handshake/counters, not configuration secrets.
+shutil.copy2(overlay / "secure_awg_health_libbox.go", root / "experimental/libbox/secure_awg_health.go")
+replace(ep, "if e.awg != nil {e.awg.device.Close();e.awg=nil;return nil}", "if e.awg != nil {activeAmnezia.CompareAndDelete(e.options.Tag,e.awg);e.awg.device.Close();e.awg=nil;return nil}")
+# Native AWG receive loops must see net.ErrClosed on close, including during network rebind.
+replace(bind, "case <-c.done:\n\t\t\treturn\n\t\tdefault:", "case <-c.done:\n\t\t\tif c.rawHeaders {err=net.ErrClosed}\n\t\t\treturn\n\t\tdefault:")
+replace(bind, "case <-c.done:\n\t\tdefault:\n\t\t\tc.logger.Error(E.Cause(err, \"read packet\"))", "case <-c.done:\n\t\t\tif c.rawHeaders {err=net.ErrClosed}\n\t\tdefault:\n\t\t\tc.logger.Error(E.Cause(err, \"read packet\"))")

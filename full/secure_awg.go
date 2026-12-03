@@ -2,6 +2,7 @@ package wireguard
 
 import (
     "encoding/hex"
+    "encoding/json"
     "fmt"
     "net/netip"
     "sort"
@@ -51,6 +52,38 @@ func (t *awgTun) Close()error{
     return err
 }
 type awgSession struct{device *awgdevice.Device}
+var activeAmnezia sync.Map
+type amneziaHealth struct {
+    Handshake int64 `json:"handshake"`
+    Rx uint64 `json:"rx"`
+    Tx uint64 `json:"tx"`
+}
+
+// Expose only counters and handshake timestamps; never return raw UAPI.
+func SecureAmneziaHealth() string {
+    out:=map[string]amneziaHealth{}
+    activeAmnezia.Range(func(k,v any)bool{
+        s:=v.(*awgSession)
+        raw,err:=s.device.IpcGet()
+        if err!=nil{return true}
+        var h amneziaHealth
+        for _,line:=range strings.Split(raw,"\n"){
+            key,value,ok:=strings.Cut(line,"=")
+            if !ok{continue}
+            switch key{
+            case "last_handshake_time_sec":
+                n,_:=strconv.ParseInt(value,10,64);if n>h.Handshake{h.Handshake=n}
+            case "rx_bytes":
+                n,_:=strconv.ParseUint(value,10,64);h.Rx+=n
+            case "tx_bytes":
+                n,_:=strconv.ParseUint(value,10,64);h.Tx+=n
+            }
+        }
+        out[k.(string)]=h
+        return true
+    })
+    b,err:=json.Marshal(out);if err!=nil{return "{}"};return string(b)
+}
 
 func amneziaLines(values map[string]string)(string,error){
     allowed:=map[string]bool{
@@ -99,7 +132,11 @@ func (e *Endpoint) startAmnezia() error {
         if p.destination.IsDomain(){
             addresses,resolveErr:=e.options.ResolvePeer(p.destination.Fqdn)
             if resolveErr!=nil||len(addresses)==0{return fmt.Errorf("Amnezia peer DNS resolution failed")}
-            p.endpoint=netip.AddrPortFrom(addresses[0],p.destination.Port)
+            address:=addresses[0]
+            // IPv4-only configurations commonly use a dual-stack server hostname.
+            // Prefer a usable IPv4 endpoint, matching the imported client profile.
+            for _,candidate:=range addresses{if candidate.Is4(){address=candidate;break}}
+            p.endpoint=netip.AddrPortFrom(address,p.destination.Port)
         }
         if !p.endpoint.IsValid(){return fmt.Errorf("Amnezia peer endpoint is required")}
         ipc+=p.GenerateIpcLines()
@@ -117,6 +154,7 @@ func (e *Endpoint) startAmnezia() error {
     if err=d.IpcSet(ipc);err!=nil{d.Close();return fmt.Errorf("AmneziaWG rejected its configuration")}
     if err=d.Up();err!=nil{d.Close();return fmt.Errorf("AmneziaWG could not start")}
     e.awg=&awgSession{device:d}
+    activeAmnezia.Store(e.options.Tag,e.awg)
     e.pause=service.FromContext[pause.Manager](e.options.Context)
     if e.pause!=nil{e.pauseCallback=e.pause.RegisterCallback(e.onPauseUpdated)}
     return nil
