@@ -133,3 +133,7 @@ replace(bind, "case <-c.done:\n\t\tdefault:\n\t\t\tc.logger.Error(E.Cause(err, \
 replace("protocol/wireguard/endpoint.go", "\tstarted        atomic.Bool", "\tstarted        atomic.Bool\n\tsecureAmnezia bool")
 replace("protocol/wireguard/endpoint.go", "\t\tlocalAddresses: options.Address,", "\t\tlocalAddresses: options.Address,\n\t\tsecureAmnezia: options.Amnezia != nil,")
 replace("protocol/wireguard/endpoint.go", "func (w *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {\n", "func (w *Endpoint) PreMatchFlow(network string, destination netip.Addr) adapter.PreMatchAction {\n\tif w.secureAmnezia {return adapter.PreMatchContinue}\n")
+
+
+# v0.12.4: gomobile entrypoint for the official native Android TUN path.
+shutil.copy2(overlay / "secure_direct_android.go", root / "experimental/libbox/secure_direct_android.go")

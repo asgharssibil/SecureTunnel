@@ -523,3 +523,90 @@ start = s.index("suspend fun importJsonConfiguration(")
 before, after = s[:start], s[start:]
 assert "ProfileManager.create(profile, andSelect = true)" in after
 handler.write_text(before + after.replace("ProfileManager.create(profile, andSelect = true)", "ProfileManager.create(profile, andSelect = andSelect)", 1))
+
+
+# v0.12.4: direct full-tunnel native engine, sharing the existing VPN service.
+shutil.copy2(overlay / "SecureDirectPlan.kt", dest / "SecureDirectPlan.kt")
+replace(vpn_service, "    override fun openTun(options: TunOptions): Int {", """    fun openSecureDirect(plan: io.nekohasekai.sfa.secure.SecureDirectPlan): android.os.ParcelFileDescriptor {
+        if (prepare(this) != null) error("VPN permission missing")
+        val builder = Builder().setSession("SecureTunnel Native Direct").setMtu(plan.mtu)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
+        if (Settings.allowBypass) builder.allowBypass()
+        for (address in plan.addresses) builder.addAddress(address.substringBeforeLast('/'), address.substringAfterLast('/').toInt())
+        builder.addRoute("0.0.0.0", 0)
+        // Android blocks an unconfigured address family by default. Never allow
+        // unsupported IPv6 to fall through to the physical network.
+        if (plan.ipv6) builder.addRoute("::", 0)
+        for (dns in plan.dns) builder.addDnsServer(dns)
+        val allowed = mutableSetOf<String>()
+        val excluded = mutableSetOf<String>()
+        if (io.nekohasekai.sfa.vendor.Vendor.isPerAppProxyAvailable() && Settings.perAppProxyEnabled) {
+            val apps = Settings.getEffectivePerAppProxyList()
+            if (Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE) {
+                for (pkg in apps + packageName) try { builder.addAllowedApplication(pkg); allowed.add(pkg) } catch (_: NameNotFoundException) {}
+            } else {
+                for (pkg in apps - packageName) try { builder.addDisallowedApplication(pkg); excluded.add(pkg) } catch (_: NameNotFoundException) {}
+            }
+        }
+        val fd = builder.establish() ?: error("Android could not establish native TUN")
+        routeSnapshot = AppRouteSnapshot(allowed.toSet(), excluded.toSet(), true)
+        systemProxyAvailable = false
+        systemProxyEnabled = false
+        return fd
+    }
+
+    override fun openTun(options: TunOptions): Int {""")
+replace(box_service, "    @Volatile private var loadedProfileId = -1L", "    @Volatile private var loadedProfileId = -1L\n    @Volatile private var directMode = false\n    @Volatile private var vpnRevoked = false")
+replace(box_service, 'runCatching { Libbox.secureAmneziaHealth() }.getOrDefault("{}")', 'runCatching { if (directMode) Libbox.secureDirectHealth() else Libbox.secureAmneziaHealth() }.getOrDefault("{}")')
+# The two normal start/reload call sites retain their existing override options.
+s=box_service.read_text()
+assert s.count("commandServer.startOrReloadService(")==2
+box_service.write_text(s.replace("commandServer.startOrReloadService(","startSecureEngine("))
+replace(box_service, "    private fun closeService() {", """    private fun startSecureEngine(content: String, options: OverrideOptions) {
+        val vpn = service as? VPNService
+        val plan = if (vpn != null && !Settings.autoRedirect && !Settings.systemProxyEnabled) io.nekohasekai.sfa.secure.SecureDirectPlan.from(content) else null
+        val previous = fileDescriptor
+        try {
+            // Keep the original Android FD until a replacement is established.
+            // No direct Internet fallback is installed on a native failure.
+            if (directMode) {
+                Libbox.secureDirectStop()
+                directMode = false
+            }
+            if (plan != null && vpn != null) {
+                commandServer.closeService()
+                notification.stopDynamic()
+                val fd = vpn.openSecureDirect(plan)
+                fileDescriptor = fd
+                Libbox.secureDirectStart(fd.fd, plan.uapi, plan.tag, object : io.nekohasekai.libbox.SecureSocketProtector {
+                    override fun protectSocket(fd: Int): Boolean = vpn.protect(fd)
+                })
+                directMode = true
+            } else {
+                commandServer.startOrReloadService(content, options)
+            }
+        } finally {
+            if (previous != null && previous !== fileDescriptor) runCatching { previous.close() }
+        }
+    }
+
+    private fun closeService() {
+        runCatching { Libbox.secureDirectStop() }
+        directMode = false""")
+replace(box_service, "            notification.start()", "            if (!directMode) notification.start()")
+replace(box_service, '        loadedProfileId = selectedProfileId\n        status.postValue(Status.Started)\n        withContext(Dispatchers.Main) {\n            notification.show(lastProfileName, R.string.status_started)\n        }', '        loadedProfileId = selectedProfileId\n        status.postValue(Status.Started)\n        withContext(Dispatchers.Main) {\n            notification.show(lastProfileName, R.string.status_started)\n        }\n        if (!directMode) notification.start()')
+replace(box_service, "    internal fun onRevoke() {\n        if (guardPaused", "    internal fun onRevoke() {\n        vpnRevoked = true\n        loadedProfileId = -1L\n        if (guardPaused")
+replace(box_service, "        if (vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART)", "        if (!vpnRevoked && vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART)")
+replace(box_service, "        status.value = Status.Starting\n        notification.show", "        vpnRevoked = false\n        status.value = Status.Starting\n        notification.show")
+replace(box_service, "            guardPaused = false\n            loadedProfileId = selectedProfileId", "            if (vpnRevoked) {\n                stopAndAlert(Alert.CreateService, \"VPN permission revoked\")\n                return\n            }\n            guardPaused = false\n            loadedProfileId = selectedProfileId")
+# Keep notification lifecycle independent of the sing-box status stream.
+replace(notifier, "    suspend fun start() {\n        if (Settings.dynamicNotification", "    fun stopDynamic() {\n        commandClient.disconnect()\n        if (receiverRegistered) {\n            service.unregisterReceiver(this)\n            receiverRegistered = false\n        }\n    }\n\n    suspend fun start() {\n        if (receiverRegistered) return\n        if (Settings.dynamicNotification")
+# Physical network changes re-open and re-protect native sockets.
+monitor = base / "bg/DefaultNetworkMonitor.kt"
+replace(monitor, "import java.net.NetworkInterface", "import java.net.NetworkInterface\nimport kotlinx.coroutines.CoroutineScope\nimport kotlinx.coroutines.Dispatchers\nimport kotlinx.coroutines.launch")
+replace(monitor, "            defaultNetwork = it\n            checkDefaultInterfaceUpdate(it)", """            val changed = defaultNetwork != it
+            defaultNetwork = it
+            checkDefaultInterfaceUpdate(it)
+            if (changed) CoroutineScope(Dispatchers.IO).launch {
+                runCatching { io.nekohasekai.libbox.Libbox.secureDirectRebind() }
+            }""")

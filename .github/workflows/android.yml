@@ -41,6 +41,7 @@ jobs:
           git -C core/secure-awg fetch --depth 1 origin 08fe3d33bbb116be09a6183d02609311b8b0c9e8
           git -C core/secure-awg checkout --detach FETCH_HEAD
           test "$(git -C core/secure-awg rev-parse HEAD)" = 08fe3d33bbb116be09a6183d02609311b8b0c9e8
+          python3 overlay/full/patch_direct_dependency.py core/secure-awg
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.11'
@@ -63,6 +64,7 @@ jobs:
           gofmt -w option/wireguard.go protocol/wireguard/endpoint.go transport/wireguard/*.go
           go test ./protocol/group ./route ./option
           go test -tags with_gvisor,with_wireguard ./transport/wireguard ./protocol/wireguard
+          go test github.com/amnezia-vpn/amneziawg-go/v3/conn -run TestSecureProtectSockets -count=1
           make lib_install
           export PATH="$PATH:$(go env GOPATH)/bin"
           go run ./cmd/internal/build_libbox -target android -platform android/arm64

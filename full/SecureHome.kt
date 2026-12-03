@@ -161,21 +161,26 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var sort by remember{mutableStateOf(false)}
     var loadedProfile by remember{mutableStateOf(-1L)}
     var amneziaHealth by remember{mutableStateOf(JSONObject())}
+    var nativeRxRate by remember{mutableStateOf(0L)}
+    var nativeTxRate by remember{mutableStateOf(0L)}
+    var nativeLatency by remember(ui.selectedProfileId,status){mutableStateOf<Int?>(null)}
+    var nativeTesting by remember{mutableStateOf(false)}
     var showHandoff by remember{mutableStateOf(false)}
     var localProfile by remember{mutableStateOf(-1L)}
     val profileConfirmed=running&&!busy&&loadedProfile==ui.selectedProfileId&&loadedProfile>=0&&localProfile==loadedProfile
-    val liveGroup=if(profileConfirmed) groupUi.groups.firstOrNull{g->
+    val nativeTag=if(profileConfirmed)amneziaHealth.keys().asSequence().firstOrNull{amneziaHealth.optJSONObject(it)?.optBoolean("direct")==true&&local.rows.any{r->r.tag==it}} else null
+    val liveGroup=if(profileConfirmed&&nativeTag==null) groupUi.groups.firstOrNull{g->
         g.tag==local.group&&g.selectable&&g.items.map{it.tag}.toSet()==local.rows.map{it.tag}.toSet()
     } else null
-    val chosen=liveGroup?.selected ?: local.selected
-    val autoGroup=groupUi.groups.firstOrNull{it.tag==chosen}
-    val actual=if(chosen=="Balance • Round robin") "" else autoGroup?.selected ?: chosen
-    val actualAmnezia=profileConfirmed&&liveGroup!=null&&local.rows.any{it.tag==actual&&it.protocol.startsWith("AMNEZIAWG")}
+    val chosen=nativeTag ?: liveGroup?.selected ?: local.selected
+    val autoGroup=if(liveGroup!=null)groupUi.groups.firstOrNull{it.tag==chosen} else null
+    val actual=nativeTag ?: if(chosen=="Balance • Round robin") "" else autoGroup?.selected ?: chosen
+    val actualAmnezia=profileConfirmed&&(nativeTag!=null||liveGroup!=null&&local.rows.any{it.tag==actual&&it.protocol.startsWith("AMNEZIAWG")})
     val awgStats=if(actualAmnezia)amneziaHealth.optJSONObject(actual) else null
     val handshake=awgStats?.optLong("handshake",0L)?:0L
     val handshakeAge=if(handshake>0)(System.currentTimeMillis()/1000L-handshake).coerceAtLeast(0) else Long.MAX_VALUE
     val awgVerified=actualAmnezia&&handshakeAge<=180
-    val actualDelay=if(profileConfirmed && (!actualAmnezia||awgVerified) && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
+    val actualDelay=if(nativeTag!=null)nativeLatency else if(profileConfirmed && liveGroup!=null && (!actualAmnezia||awgVerified) && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
     val selectedSub=subs.firstOrNull{it.profileId==ui.selectedProfileId}
     LaunchedEffect(status) { groupsVm.updateServiceStatus(status) }
     LaunchedEffect(ui.selectedProfileId,status,revision) {
@@ -186,10 +191,20 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         localProfile=id
     }
     LaunchedEffect(status,ui.selectedProfileId,revision,busy){
-        loadedProfile=-1L;amneziaHealth=JSONObject()
+        loadedProfile=-1L;amneziaHealth=JSONObject();nativeRxRate=0L;nativeTxRate=0L
+        var lastTag="";var lastRx=0L;var lastTx=0L;var lastAt=0L
         if(running&&!busy)while(isActive){
             loadedProfile=QuickRouting.activeProfile(ctx)
             amneziaHealth=if(loadedProfile==ui.selectedProfileId)runCatching{JSONObject(QuickRouting.amneziaHealth(ctx))}.getOrDefault(JSONObject()) else JSONObject()
+            val tag=amneziaHealth.keys().asSequence().firstOrNull{amneziaHealth.optJSONObject(it)?.optBoolean("direct")==true}.orEmpty()
+            val sample=amneziaHealth.optJSONObject(tag)
+            val now=SystemClock.elapsedRealtime();val rx=sample?.optLong("rx")?:0L;val tx=sample?.optLong("tx")?:0L
+            val elapsed=now-lastAt
+            if(tag.isNotEmpty()&&tag==lastTag&&lastAt>0&&elapsed>0){
+                nativeRxRate=(rx-lastRx).coerceAtLeast(0)*1000/elapsed
+                nativeTxRate=(tx-lastTx).coerceAtLeast(0)*1000/elapsed
+            }else{nativeRxRate=0;nativeTxRate=0}
+            lastTag=tag;lastRx=rx;lastTx=tx;lastAt=now
             delay(2000)
         }
     }
@@ -217,6 +232,30 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         task{
             message=store.selectProfile(id)
             dashboard.reloadSecureProfiles()
+        }
+    }
+    fun nativeTest(){
+        if(nativeTesting||nativeTag==null)return
+        val id=ui.selectedProfileId
+        nativeTesting=true;nativeLatency=null
+        scope.launch{
+            try{
+                val result=withContext(Dispatchers.IO){
+                    val cm=ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                    val n=cm.activeNetwork?:error("No VPN network")
+                    require(cm.getNetworkCapabilities(n)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true)
+                    val start=SystemClock.elapsedRealtime()
+                    val connection=n.openConnection(java.net.URL("https://www.gstatic.com/generate_204")) as java.net.HttpURLConnection
+                    try{
+                        connection.connectTimeout=6000;connection.readTimeout=6000;connection.instanceFollowRedirects=false;connection.useCaches=false
+                        require(connection.responseCode==204)
+                        (SystemClock.elapsedRealtime()-start).toInt().coerceAtLeast(1)
+                    }finally{connection.disconnect()}
+                }
+                if(QuickRouting.activeProfile(ctx)==id)nativeLatency=result
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}
+            catch(e:Exception){message="Native URL test unavailable. Check Internet reachability."}
+            finally{nativeTesting=false}
         }
     }
     fun manager() { ctx.startActivity(Intent(ctx,SubscriptionActivity::class.java)) }
@@ -346,11 +385,11 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     }
                     Spacer(Modifier.height(16.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
-                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(actualAmnezia&&!awgVerified)"AmneziaWG · waiting for peer" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
+                        Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(actualAmnezia&&!awgVerified)"Native tunnel · waiting for peer" else if(nativeTag!=null&&privacy.audit==null&&nativeLatency==null)"Peer authenticated" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
-                    if(profileConfirmed&&liveGroup!=null){
+                    if(profileConfirmed&&(liveGroup!=null||nativeTag!=null)){
                         val actualProtocol=local.rows.firstOrNull{it.tag==actual}?.protocol.orEmpty()
-                        Text(if(chosen=="Balance • Round robin")"Multiple eligible servers" else listOf(actualProtocol,displayTag(actual)).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(if(nativeTag!=null)"$actualProtocol · Native Direct" else if(chosen=="Balance • Round robin")"Multiple eligible servers" else listOf(actualProtocol,displayTag(actual)).filter{it.isNotBlank()}.joinToString(" · "),style=MaterialTheme.typography.bodySmall,maxLines=2,overflow=TextOverflow.Ellipsis)
                     }
                     Text(if(actualAmnezia&&!awgVerified)"No recent native handshake" else if(running&&!profileConfirmed)"Checking loaded profile…" else if(running) actualDelay?.let{"$it ms · URL latency"}?:if(chosen=="Balance • Round robin")"Round-robin active" else "Waiting for delay test" else if(privacy.guarded)"Local guard · tap to reconnect" else "Tap to connect",style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -360,9 +399,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             ElevatedCard(Modifier.fillMaxWidth()){
                 Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                     if(actualAmnezia){
-                        Text("AmneziaWG native status",fontWeight=FontWeight.Bold)
+                        Text(if(nativeTag!=null)"Native Direct · status" else "AmneziaWG · compatibility path",fontWeight=FontWeight.Bold)
                         Text(if(awgVerified)"Authenticated peer handshake · ${handshakeAge}s ago" else if(handshake>0)"Last handshake ${handshakeAge}s ago; current connection unverified" else "Waiting for authenticated peer handshake",color=if(awgVerified)accent else MaterialTheme.colorScheme.error)
                         awgStats?.let{Text("Peer RX ${it.optLong("rx")} B · TX ${it.optLong("tx")} B",style=MaterialTheme.typography.bodySmall)}
+                        if(nativeTag!=null)TextButton(onClick={nativeTest()},enabled=!nativeTesting){Text(if(nativeTesting)"Testing…" else "Test native connection")}
                         Text("Handshake confirms peer authentication, not Internet reachability. Verify exit IP and browser traffic.",style=MaterialTheme.typography.bodySmall)
                     }
                     TextButton(onClick={showHandoff=true},enabled=!transition&&!busy,modifier=Modifier.fillMaxWidth()){Text("Switch to another VPN")}
@@ -419,8 +459,8 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
         item {
             Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↑ Upload",style=MaterialTheme.typography.labelMedium);Text(ui.uplink,fontWeight=FontWeight.Bold);Text(ui.uplinkTotal,style=MaterialTheme.typography.bodySmall)}}
-                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↓ Download",style=MaterialTheme.typography.labelMedium);Text(ui.downlink,fontWeight=FontWeight.Bold);Text(ui.downlinkTotal,style=MaterialTheme.typography.bodySmall)}}
+                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↑ Upload",style=MaterialTheme.typography.labelMedium);Text(if(nativeTag!=null)Libbox.formatBytes(nativeTxRate)+"/s" else ui.uplink,fontWeight=FontWeight.Bold);Text(if(nativeTag!=null)Libbox.formatBytes(awgStats?.optLong("tx")?:0L) else ui.uplinkTotal,style=MaterialTheme.typography.bodySmall)}}
+                OutlinedCard(Modifier.weight(1f)) {Column(Modifier.padding(13.dp)){Text("↓ Download",style=MaterialTheme.typography.labelMedium);Text(if(nativeTag!=null)Libbox.formatBytes(nativeRxRate)+"/s" else ui.downlink,fontWeight=FontWeight.Bold);Text(if(nativeTag!=null)Libbox.formatBytes(awgStats?.optLong("rx")?:0L) else ui.downlinkTotal,style=MaterialTheme.typography.bodySmall)}}
             }
         }
         item {
@@ -472,7 +512,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
     }
     if(showProxies) ModalBottomSheet(onDismissRequest={showProxies=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
-        val rows=if(running&&liveGroup==null) emptyList() else if(running&&liveGroup!=null) liveGroup.items.map{ item ->
+        val rows=if(nativeTag!=null)local.rows.filter{it.tag==nativeTag}.map{it.copy(delay=nativeLatency?:0)} else if(running&&liveGroup==null) emptyList() else if(running&&liveGroup!=null) liveGroup.items.map{ item ->
             val meta=local.rows.firstOrNull{it.tag==item.tag}
             ProxyRow(item.tag,meta?.protocol?:item.displayType,item.urlTestDelay)
         } else local.rows
@@ -482,7 +522,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             Text("Proxies",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
             Text("${servers.size} servers · ${servers.count{it.delay>0}} measured",style=MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Button(onClick={if(liveGroup!=null)groupsVm.urlTestGroup(liveGroup.tag)},enabled=running&&liveGroup!=null,modifier=Modifier.weight(1f)){Text("Test all")}
+                Button(onClick={if(nativeTag!=null)nativeTest() else if(liveGroup!=null)groupsVm.urlTestGroup(liveGroup.tag)},enabled=running&&(liveGroup!=null||nativeTag!=null&&!nativeTesting),modifier=Modifier.weight(1f)){Text("Test all")}
                 OutlinedButton(onClick={sort=!sort},modifier=Modifier.weight(1f)){Text(if(sort)"Original order" else "Sort by delay")}
             }
             if(!running) Text("Select a server now. Connect to measure real tunnel latency.",style=MaterialTheme.typography.bodySmall)
@@ -500,7 +540,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                             if(running) {
                                 Column(horizontalAlignment=Alignment.End){
                                     Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
-                                    TextButton(onClick={groupsVm.urlTest(r.tag)},enabled=running){Text("Test")}
+                                    TextButton(onClick={if(nativeTag!=null)nativeTest() else groupsVm.urlTest(r.tag)},enabled=running&&!nativeTesting){Text("Test")}
                                 }
                             }
                         }
