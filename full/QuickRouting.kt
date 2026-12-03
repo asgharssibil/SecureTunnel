@@ -44,7 +44,7 @@ object QuickRouting {
         return if(Settings.getEffectivePerAppProxyMode()==Settings.PER_APP_PROXY_INCLUDE)listed else !listed
     }
     // Bind only to an existing VPN service, not a newly created stopped instance.
-    private suspend fun <T> service(c:Context,work:(IService)->T):T? {
+    private suspend fun <T> service(c:Context,serviceClass:Class<*> = VPNService::class.java,work:(IService)->T):T? {
         var bound=false
         var connection:ServiceConnection?=null
         try {
@@ -58,7 +58,7 @@ object QuickRouting {
                             override fun onServiceDisconnected(n:ComponentName){if(continuation.isActive)continuation.resume(null)}
                         }
                         connection=conn
-                        bound=runCatching{c.bindService(Intent(c,VPNService::class.java).setAction(Action.SERVICE),conn,0)}.getOrDefault(false)
+                        bound=runCatching{c.bindService(Intent(c,serviceClass).setAction(Action.SERVICE),conn,0)}.getOrDefault(false)
                         if(!bound&&continuation.isActive)continuation.resume(null)
                     }
                 }
@@ -80,6 +80,18 @@ object QuickRouting {
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
     suspend fun activeProfile(c:Context):Long=service(c){it.activeProfileId}?:-1L
     suspend fun amneziaHealth(c:Context):String=service(c){it.amneziaHealth}?:"{}"
+    // Auxiliary sing-box RPCs must not be started solely because Android
+    // reports Started: Native Direct has no sing-box instance.
+    suspend fun compatibleEngineGeneration(c:Context):Long? {
+        val raw=service(c,Settings.serviceClass()){b->
+            if(b.status==Status.Started.ordinal&&b.activeProfileId>=0L)b.amneziaHealth else "{}"
+        }?:return null
+        val engine=runCatching{org.json.JSONObject(raw).optJSONObject("_engine")}.getOrNull()?:return null
+        if(!engine.has("direct")||engine.optBoolean("direct",true))return null
+        return engine.optLong("generation",0L).takeIf{it>0L}
+    }
+    suspend fun matchesAuxiliaryEngine(expectedGeneration:Long?):Boolean =
+        expectedGeneration==null || compatibleEngineGeneration(io.nekohasekai.sfa.Application.application)==expectedGeneration
     suspend fun verifyProfile(c:Context,id:Long):Boolean {
         repeat(12){
             if(service(c){it.status==Status.Started.ordinal&&it.activeProfileId==id}==true)return true

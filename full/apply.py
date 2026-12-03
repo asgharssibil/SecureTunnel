@@ -788,3 +788,133 @@ replace(groups_vm, """            withContext(Dispatchers.Main) {
                 if (sequence != groupSequence.get()) return@withContext
                 updateState {
                     val initialExpandedGroups""")
+
+
+# v0.12.10: auxiliary RPC subscriptions belong only to a compatible engine.
+# MainActivity remains responsible for the lifetime of the four status streams.
+s = main.read_text()
+start = s.index("        val statusTargetActive = remoteServer != null || currentServiceStatus == Status.Started")
+end = s.index("        val showGroupsInNav", start)
+s = s[:start] + """        val subscribeStatus: (Long?) -> Unit = { generation ->
+            tailscaleStatusViewModel.subscribe(generation)
+            usbIPStatusViewModel?.subscribe(generation)
+            openConnectStatusViewModel?.subscribe(generation)
+            openVPNStatusViewModel?.subscribe(generation)
+        }
+        val cancelStatus = {
+            tailscaleStatusViewModel.cancel()
+            usbIPStatusViewModel?.cancel()
+            openConnectStatusViewModel?.cancel()
+            openVPNStatusViewModel?.cancel()
+        }
+        LaunchedEffect(
+            remoteServer?.id,
+            currentServiceStatus,
+            usbIPStatusViewModel,
+            openConnectStatusViewModel,
+            openVPNStatusViewModel,
+        ) {
+            cancelStatus()
+            if (remoteServer != null) {
+                // Preserve upstream remote-control behavior.
+                subscribeStatus(null)
+                return@LaunchedEffect
+            }
+            if (currentServiceStatus != Status.Started) return@LaunchedEffect
+            var subscribedGeneration: Long? = null
+            // A fast reload can coalesce Started -> Starting -> Started.
+            // Observe the actual service generation, not merely UI status.
+            while (currentServiceStatus == Status.Started && remoteServer == null) {
+                val generation = io.nekohasekai.sfa.secure.QuickRouting.compatibleEngineGeneration(this@MainActivity)
+                if (generation != subscribedGeneration) {
+                    cancelStatus()
+                    subscribedGeneration = generation
+                    if (generation != null) subscribeStatus(generation)
+                }
+                delay(1000)
+            }
+        }
+""" + s[end:]
+main.write_text(s)
+
+# Status callbacks from an old session must never mutate or alert a new one.
+stream = base / "utils/StreamSubscription.kt"
+replace(stream, "    fun open(): Long = synchronized(access) {", "    fun isCurrent(token: Long): Boolean = synchronized(access) { generation == token }\n\n    fun open(): Long = synchronized(access) {")
+
+for name, folder, field, minimum in (
+    ("Tailscale", "tools", "endpoints", None),
+    ("USBIP", "usbip", "servers", "MIN_API_VERSION_USBIP"),
+    ("OpenConnect", "tools", "endpoints", "MIN_API_VERSION_OPENCONNECT"),
+    ("OpenVPN", "tools", "endpoints", "MIN_API_VERSION_OPENVPN"),
+):
+    path = base / f"compose/screen/{folder}/{name}StatusViewModel.kt"
+    s = path.read_text()
+    prefix = "USBIPServer" if name == "USBIP" else name
+    typ = prefix + "StatusSubscription"
+    if name != "Tailscale":
+        old = f"    private var subscription: {typ}? = null"
+        assert old in s, name
+        s = s.replace(old, f"    private val statusSubscription = io.nekohasekai.sfa.utils.StreamSubscription<{typ}> {{ it.close() }}", 1)
+    start = s.index("    fun subscribe() {")
+    cancel = s.index("    fun cancel() {", start)
+    end = s.index("\n    }", cancel) + len("\n    }")
+    reset = f"copy({field} = emptyList(), isSubscribed = false" + (", hasUpdate = false" if name == "Tailscale" else "") + ")"
+    update = f"copy({field} = values" + (", hasUpdate = true" if name == "Tailscale" else "") + ")"
+    api_check = "" if minimum is None else f"""
+                if (client.getAPIVersion() < {minimum}) {{
+                    viewModelScope.launch {{ finishCurrent(token) }}
+                    return@launch
+                }}"""
+    s = s[:start] + f"""    private fun finishCurrent(token: Long) {{
+        if (!statusSubscription.isCurrent(token)) return
+        statusSubscription.close()
+        updateState {{ {reset} }}
+    }}
+
+    fun subscribe(expectedGeneration: Long? = null) {{
+        if (currentState.isSubscribed) return
+        val token = statusSubscription.open()
+        updateState {{ copy(isSubscribed = true) }}
+        viewModelScope.launch(Dispatchers.IO) {{
+            try {{
+                if (!io.nekohasekai.sfa.secure.QuickRouting.matchesAuxiliaryEngine(expectedGeneration)) {{
+                    viewModelScope.launch {{ finishCurrent(token) }}
+                    return@launch
+                }}
+                if (!statusSubscription.isCurrent(token)) return@launch
+                val client = CommandTarget.standaloneClient(){api_check}
+                val session = client.subscribe{prefix}Status(
+                    object : {prefix}StatusHandler {{
+                        override fun onStatusUpdate(status: {prefix}StatusUpdate) {{
+                            val values = convertUpdate(status)
+                            viewModelScope.launch {{
+                                if (!statusSubscription.isCurrent(token) || !currentState.isSubscribed) return@launch
+                                updateState {{ {update} }}
+                            }}
+                        }}
+                        override fun onError(message: String) {{
+                            viewModelScope.launch {{
+                                if (!statusSubscription.isCurrent(token) || !currentState.isSubscribed) return@launch
+                                // Recheck local engine after the RPC fails. An error
+                                // from a retired instance is a lifecycle event, not
+                                // a VPN connection error. Remote errors remain visible.
+                                val sameEngine = io.nekohasekai.sfa.secure.QuickRouting.matchesAuxiliaryEngine(expectedGeneration)
+                                if (!statusSubscription.isCurrent(token)) return@launch
+                                finishCurrent(token)
+                                if (sameEngine) sendErrorMessage(message)
+                            }}
+                        }}
+                    }},
+                )
+                statusSubscription.store(token, session)
+            }} catch (_: Exception) {{
+                viewModelScope.launch {{ finishCurrent(token) }}
+            }}
+        }}
+    }}
+
+    fun cancel() {{
+        statusSubscription.close()
+        updateState {{ {reset} }}
+    }}""" + s[end:]
+    path.write_text(s)

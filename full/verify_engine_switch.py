@@ -31,3 +31,16 @@ assert "dashboard.updateSecureEngine(generation,engine.optBoolean(" in home
 assert command.count("cachedGroups = null")>=2
 assert "sequence != groupSequence.get()" in groups
 print("Engine switching generated-source integration checks passed")
+
+main=(base/"compose/MainActivity.kt").read_text()
+assert "compatibleEngineGeneration(this@MainActivity)" in main
+assert "if (generation != null) subscribeStatus(generation)" in main
+assert "val statusTargetActive = remoteServer != null || currentServiceStatus == Status.Started" not in main
+assert 'engine.optBoolean("direct",true)' in routing
+for name,folder in (("Tailscale","tools"),("USBIP","usbip"),("OpenConnect","tools"),("OpenVPN","tools")):
+    status_vm=(base/f"compose/screen/{folder}/{name}StatusViewModel.kt").read_text()
+    assert "matchesAuxiliaryEngine(expectedGeneration)" in status_vm
+    assert "statusSubscription.isCurrent(token)" in status_vm
+    assert "if (sameEngine) sendErrorMessage(message)" in status_vm
+    assert "statusSubscription.store(token, session)" in status_vm
+print("Auxiliary stream generation checks passed")
