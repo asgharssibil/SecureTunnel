@@ -79,6 +79,9 @@ object QuickRouting {
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
     suspend fun activeProfile(c:Context):Long=service(c){it.activeProfileId}?:-1L
+    // Use the configured service class, including non-VPN sing-box profiles.
+    suspend fun profileUse(c:Context):Pair<Int,Long>? =
+        service(c,Settings.serviceClass()){it.status to it.activeProfileId}
     suspend fun amneziaHealth(c:Context):String=service(c){it.amneziaHealth}?:"{}"
     // Auxiliary sing-box RPCs must not be started solely because Android
     // reports Started: Native Direct has no sing-box instance.

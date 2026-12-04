@@ -132,7 +132,66 @@ class SubscriptionStore(private val context:Context) {
             }
         }
     }}
-    suspend fun remove(id:String)=withContext(Dispatchers.IO){mutex.withLock{save(list().filterNot{it.id==id});schedule(context)}}
+    // Never detach subscription metadata while retaining the imported profile.
+    // All mutation paths use the same lock order (subscription -> routing).
+    suspend fun remove(id:String):String=withContext(Dispatchers.IO){mutex.withLock{
+        val item=list().firstOrNull{it.id==id}?:return@withLock "Subscription already removed."
+        QuickRouting.lock.withLock{withContext(NonCancellable){deleteProfileLocked(item.profileId)}}
+    }}
+    suspend fun removeProfile(id:Long):String=withContext(Dispatchers.IO){mutex.withLock{
+        QuickRouting.lock.withLock{withContext(NonCancellable){deleteProfileLocked(id)}}
+    }}
+    private suspend fun deleteProfileLocked(id:Long):String {
+        Settings.dataStore.initialize()
+        val profile=ProfileManager.get(id)
+        val current=QuickRouting.profileUse(context)
+        val selected=Settings.selectedProfile
+        if(current?.first==Status.Starting.ordinal||current?.first==Status.Stopping.ordinal||
+            (current==null&&Settings.startedByUser))return "Connection is changing or unconfirmed. Try again."
+        if(current?.first==Status.Started.ordinal&&
+            (current.second<0L||current.second==id||selected==id))
+            return "This profile is active. Select another profile or disconnect first; nothing was deleted."
+        // A missing database row may have been deleted in an older UI. Remove
+        // stale tracking only, never infer which unrelated local profiles to delete.
+        if(profile==null){
+            save(list().filterNot{it.profileId==id});schedule(context)
+            if(selected==id){Settings.selectedProfile=-1L;Settings.dataStore.flush()}
+            return "Profile already removed. Stale subscription tracking cleared."
+        }
+        // Only delete files in our own config directory, never arbitrary paths
+        // or a file shared by another profile. Capture this before DB deletion.
+        val file=runCatching{File(profile.typed.path).canonicalFile}.getOrNull()
+        val directory=File(context.filesDir,"configs").canonicalFile
+        val owned=file!=null&&file.parentFile==directory&&file.name.endsWith(".json")&&
+            ProfileManager.list().none{it.id!=id&&runCatching{File(it.typed.path).canonicalFile==file}.getOrDefault(false)}
+        if(selected==id){Settings.selectedProfile=-1L;Settings.dataStore.flush()}
+        try{
+            ProfileManager.delete(profile)
+        }catch(e:Exception){
+            if(ProfileManager.get(id)!=null){
+                if(selected==id){Settings.selectedProfile=id;Settings.dataStore.flush()}
+                return "Profile could not be deleted. No subscription tracking was removed."
+            }
+        }
+        if(ProfileManager.get(id)!=null){
+            if(selected==id){Settings.selectedProfile=id;Settings.dataStore.flush()}
+            return "Profile could not be deleted. No subscription tracking was removed."
+        }
+        // Database deletion is authoritative. Remove associated subscription
+        // records and stop scheduled updates, then clean owned config files.
+        save(list().filterNot{it.profileId==id})
+        schedule(context)
+        if(owned&&file!=null){
+            val clean=runCatching{
+                AtomicFile(file).delete()
+                !file.exists()&&!File(file.path+".bak").exists()&&!File(file.path+".new").exists()
+            }.getOrDefault(false)
+            if(!clean)return "Profile deleted, but private config file cleanup failed."
+        }else if(!profile.typed.path.isBlank()){
+            return "Profile deleted. Shared or external config file retained."
+        }
+        return "Profile and subscription deleted."
+    }
     fun reschedule(){schedule(context)}
     private fun schedule(context:Context){
         val w=WorkManager.getInstance(context)

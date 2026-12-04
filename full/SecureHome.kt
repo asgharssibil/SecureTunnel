@@ -151,6 +151,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var subs by remember{mutableStateOf(store.list())}
     var local by remember{mutableStateOf(LocalProxies())}
     var showProfiles by remember{mutableStateOf(false)}
+    var pendingProfileDelete by remember{mutableStateOf<Pair<Long,String>?>(null)}
     var showAdd by remember{mutableStateOf(false)}
     var showProxies by remember{mutableStateOf(false)}
     var showEnergy by remember{mutableStateOf(false)}
@@ -485,12 +486,26 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             Text("Subscriptions",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
             LazyColumn(Modifier.heightIn(max=360.dp)) {
                 items(ui.profiles,key={it.id}) { p ->
-                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={RadioButton(selected=p.id==ui.selectedProfileId,onClick={selectVpnProfile(p.id)})},modifier=Modifier.clickable{selectVpnProfile(p.id)})
+                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={Row(verticalAlignment=Alignment.CenterVertically){TextButton(enabled=!busy&&!transition,onClick={pendingProfileDelete=p.id to p.name}){Text("Delete")};RadioButton(selected=p.id==ui.selectedProfileId,onClick={selectVpnProfile(p.id)},enabled=!busy&&!transition)}},modifier=Modifier.clickable(enabled=!busy&&!transition){selectVpnProfile(p.id)})
                 }
             }
             Button(onClick={showProfiles=false;showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add VPN profile")}
             TextButton(onClick={showProfiles=false;manager()}){Text("Manage subscriptions")}
         }
+    }
+    pendingProfileDelete?.let{target->
+        AlertDialog(onDismissRequest={pendingProfileDelete=null},
+            title={Text("Delete VPN profile?")},
+            text={Text("Delete "+target.second+" and its saved configuration? If it is connected, select another profile or disconnect first.")},
+            confirmButton={TextButton(onClick={
+                pendingProfileDelete=null;showProfiles=false
+                task{
+                    message=store.removeProfile(target.first)
+                    subs=store.list()
+                    dashboard.reloadSecureProfiles()
+                }
+            }){Text("Delete")}},
+            dismissButton={TextButton(onClick={pendingProfileDelete=null}){Text("Cancel")}})
     }
     if(showAdd) ModalBottomSheet(onDismissRequest={showAdd=false}) {
         Column(Modifier.fillMaxWidth().padding(horizontal=20.dp).padding(bottom=24.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){

@@ -44,3 +44,18 @@ for name,folder in (("Tailscale","tools"),("USBIP","usbip"),("OpenConnect","tool
     assert "if (sameEngine) sendErrorMessage(message)" in status_vm
     assert "statusSubscription.store(token, session)" in status_vm
 print("Auxiliary stream generation checks passed")
+
+activity=(base/"secure/SubscriptionActivity.kt").read_text()
+assert "ProfileManager.delete(profile)" in store
+assert "ProfileManager.get(id)!=null" in store
+assert "save(list().filterNot{it.profileId==id})" in store
+assert "AtomicFile(file).delete()" in store
+assert "file.parentFile==directory" in store
+assert "current.second==id||selected==id" in store
+assert "Settings.selectedProfile=-1L" in store
+assert "store.removeProfile(target.first)" in home
+assert "store.removeProfile(p.id)" in activity
+assert "Local profiles" in activity
+assert "The imported VPN profile remains in Profiles" not in activity
+assert "SubscriptionStore(Application.application).removeProfile(profile.id)" in dashboard
+print("Profile deletion generated-source checks passed")

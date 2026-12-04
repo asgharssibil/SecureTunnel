@@ -918,3 +918,22 @@ for name, folder, field, minimum in (
         updateState {{ {reset} }}
     }}""" + s[end:]
     path.write_text(s)
+
+
+# v0.12.11: use one real profile deletion path, including the upstream dashboard.
+s = dashboard_vm.read_text()
+start = s.index("    fun deleteProfile(profile: Profile) {")
+end = s.index("\n    fun shareProfile(", start)
+s = s[:start] + """    fun deleteProfile(profile: Profile) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                io.nekohasekai.sfa.secure.SubscriptionStore(Application.application).removeProfile(profile.id)
+                loadProfiles()
+            } catch (e: Exception) {
+                loadProfiles()
+                sendError(e)
+            }
+        }
+    }
+""" + s[end:]
+dashboard_vm.write_text(s)

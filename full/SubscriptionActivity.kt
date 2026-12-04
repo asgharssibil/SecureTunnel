@@ -23,6 +23,8 @@ import android.view.WindowManager
 import io.nekohasekai.sfa.compose.component.qr.QRScanSheet
 import io.nekohasekai.sfa.compose.screen.qrscan.QRScanResult
 import io.nekohasekai.sfa.compose.theme.Theme
+import io.nekohasekai.sfa.database.Profile
+import io.nekohasekai.sfa.database.ProfileManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -47,6 +49,8 @@ class SubscriptionActivity:ComponentActivity(){
     }
     private lateinit var store:SubscriptionStore
     private var data by mutableStateOf<List<Subscription>>(emptyList())
+    private var localProfiles by mutableStateOf<List<Profile>>(emptyList())
+    private var pendingLocalRemove by mutableStateOf<Profile?>(null)
     private var input by mutableStateOf("")
     private var name by mutableStateOf("")
     private var busy by mutableStateOf(false)
@@ -74,13 +78,22 @@ class SubscriptionActivity:ComponentActivity(){
         pendingPaste=launchImport&&mode=="paste"
         setContent { Theme(dynamicColor=false){Screen()} }
     }
-    override fun onResume(){super.onResume();if(::store.isInitialized&&!busy)data=store.list()}
-    private fun runTask(block:suspend ()->Unit){
+    private suspend fun refreshLists(){
+        val (subscriptions,locals)=withContext(Dispatchers.IO){
+            val subscriptions=store.list()
+            val profiles=ProfileManager.list()
+            val ids=profiles.map{it.id}.toSet()
+            subscriptions.filter{it.profileId in ids} to profiles.filter{p->subscriptions.none{it.profileId==p.id}}
+        }
+        data=subscriptions;localProfiles=locals
+    }
+    override fun onResume(){super.onResume();if(::store.isInitialized&&!busy)lifecycleScope.launch{refreshLists()}}
+    private fun runTask(errorMessage:String="Import or update failed. For Amnezia, export a native client .conf or a compatible vpn:// key; administrator/API exports and unsupported options are not imported.",block:suspend ()->Unit){
         if(busy)return
         busy=true;message=""
         lifecycleScope.launch{
-            try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message="Import or update failed. For Amnezia, export a native client .conf or a compatible vpn:// key; administrator/API exports and unsupported options are not imported."}
-            finally{busy=false;data=store.list()}
+            try{block()}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){message=errorMessage}
+            finally{busy=false;refreshLists()}
         }
     }
     private fun importNow()=runTask{
@@ -108,7 +121,7 @@ class SubscriptionActivity:ComponentActivity(){
                     Text("SECURETUNNEL",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
                     if(mode.isBlank()){
                         Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
-                        Text("${data.size} profiles · ${data.sumOf{it.count}} imported servers")
+                        Text("${data.size+localProfiles.size} profiles · ${data.sumOf{it.count}} imported servers")
                     }
                     AnimatedVisibility(busy){LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))}
                     AnimatedVisibility(message.isNotEmpty()){Text(message,Modifier.padding(top=10.dp),color=MaterialTheme.colorScheme.primary)}
@@ -155,7 +168,23 @@ class SubscriptionActivity:ComponentActivity(){
                             Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 Button(enabled=!busy,onClick={runTask{message=store.select(s.id)}}){Text("Select")}
                                 if(s.url.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={runTask{val t=store.refresh(s.id);message="Updated ${t.count} servers. Restart active tunnel to apply."}}){Text("Refresh")}
-                                TextButton(enabled=!busy,onClick={pendingRemove=s}){Text("Remove")}
+                                TextButton(enabled=!busy,onClick={pendingRemove=s}){Text("Delete")}
+                            }
+                        }
+                    }
+                }
+                if(mode.isBlank()&&localProfiles.isNotEmpty()) item{
+                    Text("Local profiles",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+                    Text("Standalone or previously detached profiles. Delete only the profiles you no longer need.",style=MaterialTheme.typography.bodySmall)
+                }
+                if(mode.isBlank()) items(localProfiles,key={ "local-"+it.id }){p->
+                    ElevatedCard(Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            Text(p.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                            Text("Local profile")
+                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                Button(enabled=!busy,onClick={runTask{message=store.selectProfile(p.id)}}){Text("Select")}
+                                TextButton(enabled=!busy,onClick={pendingLocalRemove=p}){Text("Delete")}
                             }
                         }
                     }
@@ -182,6 +211,7 @@ class SubscriptionActivity:ComponentActivity(){
             }
         },viewModel=scanner)
         }
-        pendingRemove?.let{s->AlertDialog(onDismissRequest={pendingRemove=null},title={Text("Remove subscription?")},text={Text("The imported VPN profile remains in Profiles. Only subscription tracking and refresh are removed.")},confirmButton={TextButton(onClick={pendingRemove=null;runTask{store.remove(s.id)}}){Text("Remove")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
+        pendingRemove?.let{s->AlertDialog(onDismissRequest={pendingRemove=null},title={Text("Delete VPN profile?")},text={Text("Delete this subscription and its saved VPN configuration? If it is connected, select another profile or disconnect first.")},confirmButton={TextButton(onClick={pendingRemove=null;runTask("Could not complete profile deletion. Refresh the list and retry."){message=store.remove(s.id)}}){Text("Delete")}},dismissButton={TextButton(onClick={pendingRemove=null}){Text("Cancel")}})}
+        pendingLocalRemove?.let{p->AlertDialog(onDismissRequest={pendingLocalRemove=null},title={Text("Delete local profile?")},text={Text("Delete this saved VPN configuration? If it is connected, select another profile or disconnect first.")},confirmButton={TextButton(onClick={pendingLocalRemove=null;runTask("Could not complete profile deletion. Refresh the list and retry."){message=store.removeProfile(p.id)}}){Text("Delete")}},dismissButton={TextButton(onClick={pendingLocalRemove=null}){Text("Cancel")}})}
     }
 }
