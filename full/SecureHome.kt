@@ -333,6 +333,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                         Text(ui.selectedProfileName?:"Choose or add a profile",fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
                         Text(selectedSub?.let{"${it.count} servers · ${it.skipped} skipped"}?:if(ui.selectedProfileId>=0)"Local profile" else "No subscription",style=MaterialTheme.typography.bodySmall)
                     }
+                    TextButton(enabled=!busy&&ui.selectedProfileId>=0,onClick={ProfileShareActivity.open(ctx,ui.selectedProfileId)}){Text("Share")}
                     TextButton(onClick={showProfiles=true}){Text("⌄")}
                 }
                 if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -488,7 +489,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             Text("Subscriptions",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
             LazyColumn(Modifier.heightIn(max=360.dp)) {
                 items(ui.profiles,key={it.id}) { p ->
-                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={Row(verticalAlignment=Alignment.CenterVertically){TextButton(enabled=!busy&&!transition,onClick={pendingProfileDelete=p.id to p.name}){Text("Delete")};RadioButton(selected=p.id==ui.selectedProfileId,onClick={selectVpnProfile(p.id)},enabled=!busy&&!transition)}},modifier=Modifier.clickable(enabled=!busy&&!transition){selectVpnProfile(p.id)})
+                    ListItem(headlineContent={Text(p.name,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subs.firstOrNull{it.profileId==p.id}?.let{"${it.count} servers"}?:"Local profile")},trailingContent={Row(verticalAlignment=Alignment.CenterVertically){TextButton(enabled=!busy,onClick={showProfiles=false;ProfileShareActivity.open(ctx,p.id)}){Text("Share")};TextButton(enabled=!busy&&!transition,onClick={pendingProfileDelete=p.id to p.name}){Text("Delete")};RadioButton(selected=p.id==ui.selectedProfileId,onClick={selectVpnProfile(p.id)},enabled=!busy&&!transition)}},modifier=Modifier.clickable(enabled=!busy&&!transition){selectVpnProfile(p.id)})
                 }
             }
             Button(onClick={showProfiles=false;showAdd=true},modifier=Modifier.fillMaxWidth()){Text("+ Add VPN profile")}
@@ -568,10 +569,15 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                                     Text(displayTag(r.tag),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
                                     Text(r.protocol,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
                                 }
-                                if(running) {
+                                if(running || (selectedSub?.generated==true && r in servers)) {
                                     Column(horizontalAlignment=Alignment.End){
-                                        Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
-                                        TextButton(onClick={if(singleNative)nativeTest() else groupsVm.urlTest(r.tag)},enabled=running&&!nativeTesting){Text("Test")}
+                                        if(running){
+                                            Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
+                                            TextButton(onClick={if(singleNative)nativeTest() else groupsVm.urlTest(r.tag)},enabled=running&&!nativeTesting){Text("Test")}
+                                        }
+                                        if(selectedSub?.generated==true && r in servers && (!running||profileConfirmed)){
+                                            TextButton(enabled=!busy&&!transition,onClick={ProfileShareActivity.open(ctx,ui.selectedProfileId,r.tag)}){Text("Share")}
+                                        }
                                     }
                                 }
                             }

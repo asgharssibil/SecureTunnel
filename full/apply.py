@@ -942,3 +942,7 @@ dashboard_vm.write_text(s)
 # Keep the raw profile for native eligibility and on-disk storage; sanitize only
 # the compatible engine's runtime JSON, because daemon overrides append lists.
 replace(box_service, "                commandServer.startOrReloadService(content, options)", "                commandServer.startOrReloadService(io.nekohasekai.sfa.secure.QuickRouting.runtimeProfile(content), options)")
+
+# v0.12.14: locally generated credential-sensitive sharing screen.
+shutil.copy2(overlay / "ProfileShareActivity.kt", dest / "ProfileShareActivity.kt")
+replace(manifest, '<activity android:name=".secure.SubscriptionActivity"', '<activity android:name=".secure.ProfileShareActivity" android:exported="false" android:theme="@style/AppTheme" />\n        <activity android:name=".secure.SubscriptionActivity"')

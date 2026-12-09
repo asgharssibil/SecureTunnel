@@ -170,6 +170,7 @@ class SubscriptionActivity:ComponentActivity(){
                                 if(s.url.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={runTask{val t=store.refresh(s.id);message="Updated ${t.count} servers. Restart active tunnel to apply."}}){Text("Refresh")}
                                 TextButton(enabled=!busy,onClick={pendingRemove=s}){Text("Delete")}
                             }
+                            OutlinedButton(enabled=!busy,onClick={ProfileShareActivity.open(this@SubscriptionActivity,s.profileId)},modifier=Modifier.fillMaxWidth()){Text("Share")}
                         }
                     }
                 }
@@ -186,6 +187,7 @@ class SubscriptionActivity:ComponentActivity(){
                                 Button(enabled=!busy,onClick={runTask{message=store.selectProfile(p.id)}}){Text("Select")}
                                 TextButton(enabled=!busy,onClick={pendingLocalRemove=p}){Text("Delete")}
                             }
+                            OutlinedButton(enabled=!busy,onClick={ProfileShareActivity.open(this@SubscriptionActivity,p.id)},modifier=Modifier.fillMaxWidth()){Text("Share")}
                         }
                     }
                 }
