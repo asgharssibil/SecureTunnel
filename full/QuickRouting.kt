@@ -5,6 +5,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
+import android.os.Build
+import android.service.quicksettings.TileService
+import io.nekohasekai.sfa.database.ProfileManager
+import org.json.JSONObject
+import java.io.File
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,6 +48,50 @@ object QuickRouting {
         val listed=pkg in Settings.getEffectivePerAppProxyList()
         return if(Settings.getEffectivePerAppProxyMode()==Settings.PER_APP_PROXY_INCLUDE)listed else !listed
     }
+    // The stored profile stays intact. The manual Android policy replaces, not
+    // appends to, package lists in the first/only TUN at runtime.
+    fun runtimeProfile(content:String):String {
+        if(!Settings.perAppProxyEnabled)return content
+        val root=JSONObject(content)
+        val inbounds=root.optJSONArray("inbounds")?:return content
+        val tuns=(0 until inbounds.length()).mapNotNull{inbounds.optJSONObject(it)}.filter{it.optString("type")=="tun"}
+        if(tuns.isEmpty())return content
+        require(tuns.size==1){"Manual app routing requires exactly one TUN"}
+        val tun=tuns.single()
+        tun.remove("include_package")
+        tun.remove("exclude_package")
+        return root.toString()
+    }
+    data class ProfileAppPolicy(val include:Boolean,val packages:Set<String>){
+        fun route(pkg:String):Int = if(include){if(pkg in packages)1 else 0}else{if(pkg in packages)0 else 1}
+        val hasBypass:Boolean get()=include||packages.isNotEmpty()
+    }
+    // When manual routing is off, imported profile rules remain authoritative.
+    // Unknown or ambiguous profile rules must not be silently overwritten.
+    suspend fun profileAppPolicy(id:Long):ProfileAppPolicy?=withContext(Dispatchers.IO){
+        runCatching {
+            val p=ProfileManager.get(id)?:return@runCatching null
+            val ins=JSONObject(File(p.typed.path).readText()).optJSONArray("inbounds")?:return@runCatching null
+            val tuns=(0 until ins.length()).mapNotNull{ins.optJSONObject(it)}.filter{it.optString("type")=="tun"}
+            val tun=tuns.singleOrNull()?:return@runCatching null
+            if(!tun.optBoolean("auto_route",false))return@runCatching null
+            fun packages(key:String):Set<String>{
+                val raw=tun.opt(key)?:return emptySet()
+                if(raw is String)return setOf(raw).filter{it.isNotBlank()}.toSet()
+                val arr=tun.getJSONArray(key)
+                return (0 until arr.length()).map{arr.getString(it)}.filter{it.isNotBlank()}.toSet()
+            }
+            val inc=packages("include_package")
+            val exc=packages("exclude_package")
+            require(inc.isEmpty()||exc.isEmpty())
+            ProfileAppPolicy(inc.isNotEmpty(),if(inc.isNotEmpty())inc else exc)
+        }.getOrNull()
+    }
+    fun refreshTile(c:Context){
+        if(Build.VERSION.SDK_INT>=24)runCatching{
+            TileService.requestListeningState(c,ComponentName(c,ChromeRouteTile::class.java))
+        }
+    }
     // Bind only to an existing VPN service, not a newly created stopped instance.
     private suspend fun <T> service(c:Context,serviceClass:Class<*> = VPNService::class.java,work:(IService)->T):T? {
         var bound=false
@@ -72,9 +121,12 @@ object QuickRouting {
     }
     suspend fun reload(c:Context,expectedProfile:Long=Settings.selectedProfile):Boolean =
         service(c){it.reloadSelectedProfile(expectedProfile)}==true
-    suspend fun actual(c:Context,pkg:String):Int=service(c){b->
-        if(b.status==Status.Started.ordinal)b.getAppliedAppRoute(pkg) else -1
-    }?:-1
+    suspend fun actual(c:Context,pkg:String):Int=actualRoutes(c,setOf(pkg))[pkg]?:-1
+    suspend fun actualRoutes(c:Context,packages:Set<String>):Map<String,Int> =
+        service(c){b->
+            if(b.status==Status.Started.ordinal&&b.activeProfileId>=0L)
+                packages.associateWith{b.getAppliedAppRoute(it)} else emptyMap()
+        }?:emptyMap()
     suspend fun protection(c:Context):Int=service(c){it.protectionFlags}?:-1
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
@@ -112,7 +164,9 @@ object QuickRouting {
     suspend fun set(c:Context,pkg:String,vpn:Boolean):String=lock.withLock {
         if(pkg==c.packageName)return@withLock "Cannot change SecureTunnel's own route."
         Settings.dataStore.initialize()
-        if(Settings.perAppProxyManagedMode)return@withLock "Disable managed routing in Split Tunneling first."
+        if(Settings.perAppProxyEnabled&&Settings.perAppProxyManagedMode)return@withLock "Disable managed routing in Split Tunneling first."
+        val active=activeProfile(c)
+        if(active<0L||active!=Settings.selectedProfile)return@withLock "VPN profile not confirmed. Reconnect and retry."
         val current=actual(c,pkg)
         if(!vpn){
             val flags=protection(c)
@@ -123,7 +177,14 @@ object QuickRouting {
         val beforeEnabled=Settings.perAppProxyEnabled
         val beforeMode=Settings.perAppProxyMode
         val beforeList=Settings.perAppProxyList.toSet()
-        val mode=if(beforeEnabled)beforeMode else Settings.PER_APP_PROXY_EXCLUDE
+        val beforeManaged=Settings.perAppProxyManagedMode
+        // Preserve the imported profile's restrictions until the user explicitly
+        // replaces them in the full Split Tunneling screen.
+        if(!beforeEnabled){
+            val original=profileAppPolicy(active)
+            if(original==null||original.hasBypass)return@withLock "Profile has custom or unknown app routing. Apply an explicit list in Split Tunneling first."
+        }
+        val mode=if(beforeEnabled&&beforeMode==Settings.PER_APP_PROXY_INCLUDE)Settings.PER_APP_PROXY_INCLUDE else Settings.PER_APP_PROXY_EXCLUDE
         val selected=if(beforeEnabled)beforeList else emptySet()
         @Suppress("DEPRECATION")
         val info=runCatching{c.packageManager.getApplicationInfo(pkg,0)}.getOrNull()?:return@withLock "App not installed in this Android profile."
@@ -136,12 +197,14 @@ object QuickRouting {
             val success=runCatching {
                 withContext(Dispatchers.IO){
                     Settings.perAppProxyMode=mode;Settings.perAppProxyList=next
+                    Settings.perAppProxyManagedMode=false
                     Settings.perAppProxyEnabled=true;Settings.dataStore.flush()
-                    check(reload(c))
+                    check(reload(c,active))
                 }
                 verifyRoutes(c,related.associateWith{if(vpn)1 else 0})
             }.getOrDefault(false)
             if(success) {
+                refreshTile(c)
                 if(!vpn && protection(c).let{it<0||it and 2!=0})
                     "Direct route configured, but lockdown is on or unknown. Internet not verified."
                 else "Route confirmed: "+if(vpn)"VPN (exit IP not tested)" else "Direct (real IP may be exposed)"
@@ -149,11 +212,13 @@ object QuickRouting {
                 val restored=runCatching{
                     withContext(Dispatchers.IO){
                         Settings.perAppProxyMode=beforeMode;Settings.perAppProxyList=beforeList
+                        Settings.perAppProxyManagedMode=beforeManaged
                         Settings.perAppProxyEnabled=beforeEnabled;Settings.dataStore.flush()
-                        if(serverRunning(c))check(reload(c))
+                        if(serverRunning(c)&&Settings.selectedProfile==active)check(reload(c,active))
                     }
                     verifyRoutes(c,related.associateWith{current})
                 }.getOrDefault(false)
+                refreshTile(c)
                 if(restored)"Route change failed; previous active route confirmed."
                 else "Active route unconfirmed. Stop sensitive traffic and reconnect to verify."
             }
@@ -179,7 +244,12 @@ fun QuickRoutingCard(status:Status,visible:Boolean){
         if(!visible)return@LaunchedEffect
         Settings.dataStore.initialize()
         tile=QuickRouting.tileEnabled(c)
-        applied=if(status==Status.Started)favorites.associateWith{QuickRouting.actual(c,it)}else emptyMap()
+        applied=emptyMap()
+        if(status!=Status.Started)return@LaunchedEffect
+        while(currentCoroutineContext().isActive){
+            if(!busy)applied=QuickRouting.actualRoutes(c,favorites)
+            delay(1800)
+        }
     }
     fun change(pkg:String,vpn:Boolean){
         if(busy)return

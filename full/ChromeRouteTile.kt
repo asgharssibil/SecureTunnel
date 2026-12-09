@@ -11,8 +11,10 @@ import kotlinx.coroutines.*
 class ChromeRouteTile:TileService(){
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var changing=false
+    private var renderJob:Job?=null
     private fun render(){
-        scope.launch{
+        renderJob?.cancel()
+        renderJob=scope.launch{
             val allowed=QuickRouting.tileEnabled(this@ChromeRouteTile)
             val route=if(allowed)QuickRouting.actual(this@ChromeRouteTile,QuickRouting.CHROME)else -1
             qsTile?.apply{

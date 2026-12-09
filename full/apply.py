@@ -937,3 +937,8 @@ s = s[:start] + """    fun deleteProfile(profile: Profile) {
     }
 """ + s[end:]
 dashboard_vm.write_text(s)
+
+# v0.12.13: explicit per-app routing replaces imported TUN package lists.
+# Keep the raw profile for native eligibility and on-disk storage; sanitize only
+# the compatible engine's runtime JSON, because daemon overrides append lists.
+replace(box_service, "                commandServer.startOrReloadService(content, options)", "                commandServer.startOrReloadService(io.nekohasekai.sfa.secure.QuickRouting.runtimeProfile(content), options)")

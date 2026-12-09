@@ -71,6 +71,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
     var message by remember{mutableStateOf("")}
     var confirmExit by remember{mutableStateOf(false)}
     var confirmInclude by remember{mutableStateOf(false)}
+    var confirmOverride by remember{mutableStateOf(false)}
     val include=mode==Settings.PER_APP_PROXY_INCLUDE
     val transition=serviceStatus==Status.Starting||serviceStatus==Status.Stopping
     val changed=original.enabled!=enabled||original.mode!=mode||(original.packages-context.packageName)!=selected||(enabled&&original.managed)
@@ -78,6 +79,11 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
     LaunchedEffect(reload){
         loading=true;failed=false
         try {
+            Settings.dataStore.initialize()
+            if(reload==0){
+                original=currentRouting()
+                enabled=original.enabled;mode=original.mode;selected=original.packages-context.packageName
+            }
             apps=withContext(Dispatchers.IO){
                 PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS).mapNotNull{p->
                     val ai=p.applicationInfo?:return@mapNotNull null
@@ -107,8 +113,24 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
             try {
                 QuickRouting.lock.withLock {
                     withContext(NonCancellable) {
-                        val running=serviceStatus==Status.Started
-                        val bypass=draft.enabled&&(draft.mode==Settings.PER_APP_PROXY_INCLUDE||draft.packages.isNotEmpty())
+                        val liveStatus=QuickRouting.serviceStatus(context)
+                        val running=liveStatus==Status.Started.ordinal
+                        if((liveStatus!=null&&liveStatus!=Status.Started.ordinal&&liveStatus!=Status.Stopped.ordinal)||
+                            (liveStatus==null&&serviceStatus!=Status.Stopped)){
+                            message="VPN is changing state or cannot be reached. Retry after reconnecting."
+                            return@withContext
+                        }
+                        val active=if(running)QuickRouting.activeProfile(context)else Settings.selectedProfile
+                        if(running&&(active<0L||active!=Settings.selectedProfile)){
+                            message="Active VPN profile is not confirmed. Reconnect first."
+                            return@withContext
+                        }
+                        val profilePolicy=QuickRouting.profileAppPolicy(active)
+                        if(running&&profilePolicy==null){
+                            message="Cannot confirm a single auto-route TUN for this profile."
+                            return@withContext
+                        }
+                        val bypass=if(draft.enabled)draft.mode==Settings.PER_APP_PROXY_INCLUDE||draft.packages.isNotEmpty() else profilePolicy?.hasBypass==true
                         val flags=if(running)QuickRouting.protection(context) else -1
                         if(running&&bypass&&(flags<0||flags and 2!=0)){
                             message="Direct apps cannot be confirmed with lockdown on or unknown. Review system VPN settings; no change made."
@@ -119,28 +141,33 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                         val oldList=Settings.perAppProxyList.toSet()
                         val oldManaged=Settings.perAppProxyManagedMode
                         val oldEffective=currentRouting()
-                        fun expected(d:RoutingDraft,p:String)=if(!d.enabled)1 else if(d.mode==Settings.PER_APP_PROXY_INCLUDE){if(p in d.packages)1 else 0}else{if(p in d.packages)0 else 1}
-                        val candidates=(draft.packages+oldEffective.packages+apps.take(1).map{it.pkg}).filter{pkg->apps.any{it.pkg==pkg}}.toSet()
+                        fun expected(d:RoutingDraft,p:String)=if(!d.enabled)profilePolicy?.route(p)?:1 else if(d.mode==Settings.PER_APP_PROXY_INCLUDE){if(p in d.packages)1 else 0}else{if(p in d.packages)0 else 1}
+                        val candidates=(draft.packages+oldEffective.packages+profilePolicy?.packages.orEmpty()+setOf(QuickRouting.CHROME)+apps.take(1).map{it.pkg}).filter{pkg->apps.any{it.pkg==pkg}}.toSet()
+                        if(running&&candidates.isEmpty()){
+                            message="No installed app routes available to verify."
+                            return@withContext
+                        }
                         val applied=runCatching {
                             withContext(Dispatchers.IO){
                                 Settings.perAppProxyMode=draft.mode;Settings.perAppProxyList=draft.packages
                                 if(draft.enabled)Settings.perAppProxyManagedMode=false
                                 Settings.perAppProxyEnabled=draft.enabled;Settings.dataStore.flush()
-                                if(running)check(QuickRouting.reload(context))
+                                if(running)check(QuickRouting.reload(context,active))
                             }
                             !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(draft,it)})
                         }.getOrDefault(false)
-                        if(applied){original=currentRouting();onBack()}
+                        if(applied){QuickRouting.refreshTile(context);original=currentRouting();onBack()}
                         else{
                             val restored=runCatching{
                                 withContext(Dispatchers.IO){
                                     Settings.perAppProxyMode=oldMode;Settings.perAppProxyList=oldList
                                     Settings.perAppProxyManagedMode=oldManaged;Settings.perAppProxyEnabled=oldEnabled
                                     Settings.dataStore.flush()
-                                    if(QuickRouting.serverRunning(context))check(QuickRouting.reload(context))
+                                    if(QuickRouting.serverRunning(context)&&Settings.selectedProfile==active)check(QuickRouting.reload(context,active))
                                 }
                                 !running||QuickRouting.verifyRoutes(context,candidates.associateWith{expected(oldEffective,it)})
                             }.getOrDefault(false)
+                            QuickRouting.refreshTile(context)
                             original=currentRouting()
                             message=if(restored)"Change failed; previous route restored." else "Active route unconfirmed. Stop sensitive traffic and reconnect."
                         }
@@ -160,7 +187,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
             Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text("Split Tunneling",fontWeight=FontWeight.Bold,style=MaterialTheme.typography.titleMedium)
-                    Text(if(enabled)"Custom app routing" else "Off · all apps use VPN",style=MaterialTheme.typography.bodySmall)
+                    Text(if(enabled)"Custom app routing" else "Off · imported profile routing applies",style=MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked=enabled,onCheckedChange={enabled=it},enabled=!saving)
             }
@@ -179,7 +206,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                         Column(Modifier.weight(1f)){Text("VPN only for selected apps",fontWeight=FontWeight.SemiBold);Text("Other apps use direct internet",style=MaterialTheme.typography.bodySmall)}
                     }
                 }
-                if(original.managed)Text("Apply replaces automatic app selection with your manual list.",style=MaterialTheme.typography.bodySmall)
+                Text("Apply replaces imported profile app rules and automatic app selection with this manual list. Turning Split Tunneling off restores imported profile rules.",style=MaterialTheme.typography.bodySmall)
                 OutlinedTextField(query,{query=it},modifier=Modifier.fillMaxWidth(),placeholder={Text("Search apps")},leadingIcon={Icon(Icons.Default.Search,"Search")},singleLine=true,enabled=!saving)
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("${selected.size} selected · ${apps.size} apps",fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
@@ -217,10 +244,11 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
         Text("If bypassed apps lose Internet after reconnect, check Android lockdown. Disabling lockdown allows direct traffic when VPN stops; do not disable it if you need full protection.",style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton(onClick={context.startActivity(Intent(android.provider.Settings.ACTION_VPN_SETTINGS))},enabled=!saving){Text("Check Android Kill Switch")}
         if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
-        Button(onClick={if(enabled&&include)confirmInclude=true else applyChanges()},enabled=canSave,modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)){
+        Button(onClick={if(enabled&&include)confirmInclude=true else confirmOverride=true},enabled=canSave,modifier=Modifier.fillMaxWidth().padding(vertical=10.dp)){
             if(saving)CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)else Text(if(changed)"Apply" else "Reapply routing")
         }
     }
     if(confirmExit)AlertDialog(onDismissRequest={confirmExit=false},title={Text("Discard changes?")},text={Text("Your unsaved routing choices will not be applied.")},confirmButton={TextButton(onClick={confirmExit=false;onBack()}){Text("Discard")}},dismissButton={TextButton(onClick={confirmExit=false}){Text("Keep editing")}})
+    if(confirmOverride)AlertDialog(onDismissRequest={confirmOverride=false},title={Text("Apply app routing?")},text={Text(if(enabled)"This replaces imported profile app restrictions with the displayed list. Selected bypass apps may expose your real IP." else "This restores the imported profile's app restrictions, which may allow direct Internet access.")},confirmButton={TextButton(onClick={confirmOverride=false;applyChanges()}){Text("Apply")}},dismissButton={TextButton(onClick={confirmOverride=false}){Text("Cancel")}})
     if(confirmInclude)AlertDialog(onDismissRequest={confirmInclude=false},title={Text("Only selected apps use VPN?")},text={Text("All other apps may connect directly using your real IP address.")},confirmButton={TextButton(onClick={confirmInclude=false;applyChanges()}){Text("Apply")}},dismissButton={TextButton(onClick={confirmInclude=false}){Text("Cancel")}})
 }
