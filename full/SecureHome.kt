@@ -44,6 +44,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -528,42 +530,55 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             TextButton(onClick={showAdd=false},modifier=Modifier.fillMaxWidth()){Text("Cancel")}
         }
     }
-    if(showProxies) ModalBottomSheet(onDismissRequest={showProxies=false},sheetState=rememberModalBottomSheetState(skipPartiallyExpanded=true)) {
+    // A non-draggable dialog avoids the sheet's nested-scroll drag offsets.
+    if(showProxies) Dialog(
+        onDismissRequest={showProxies=false},
+        properties=DialogProperties(
+            usePlatformDefaultWidth=false,
+            decorFitsSystemWindows=false,
+            dismissOnClickOutside=false
+        )
+    ) {
         val rows=if(singleNative)local.rows.filter{it.tag==actual}.map{it.copy(delay=nativeLatency?:0)} else if(running&&liveGroup==null) emptyList() else if(running&&liveGroup!=null) liveGroup.items.map{ item ->
             val meta=local.rows.firstOrNull{it.tag==item.tag}
             ProxyRow(item.tag,meta?.protocol?:item.displayType,item.urlTestDelay)
         } else local.rows
         val modes=rows.filter{it.tag in listOf("Auto • Best server","Balance • Round robin")}
         val servers=rows.filterNot{it in modes}.let{ if(sort)it.sortedBy{r->if(r.delay>0)r.delay else Int.MAX_VALUE} else it }
-        Column(Modifier.fillMaxHeight(.90f).padding(horizontal=16.dp)) {
-            Text("Proxies",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
-            Text("${servers.size} servers · ${servers.count{it.delay>0}} measured",style=MaterialTheme.typography.bodySmall)
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Button(onClick={if(singleNative)nativeTest() else if(liveGroup!=null)groupsVm.urlTestGroup(liveGroup.tag)},enabled=running&&(if(singleNative)!nativeTesting else liveGroup!=null),modifier=Modifier.weight(1f)){Text("Test all")}
-                OutlinedButton(onClick={sort=!sort},modifier=Modifier.weight(1f)){Text(if(sort)"Original order" else "Sort by delay")}
-            }
-            if(!running) Text("Select a server now. Connect to measure real tunnel latency.",style=MaterialTheme.typography.bodySmall)
-            if(running&&(if(singleNative)nativeTesting else groupUi.testingGroups.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
-            LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
-                items(modes+servers,key={it.tag}){r->
-                    val active=chosen==r.tag
-                    Card(onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null),colors=CardDefaults.cardColors(containerColor=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)){
-                        Row(Modifier.fillMaxWidth().padding(13.dp),verticalAlignment=Alignment.CenterVertically){
-                            RadioButton(selected=active,onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null))
-                            Column(Modifier.weight(1f)){
-                                Text(displayTag(r.tag),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
-                                Text(r.protocol,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
-                            }
-                            if(running) {
-                                Column(horizontalAlignment=Alignment.End){
-                                    Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
-                                    TextButton(onClick={if(singleNative)nativeTest() else groupsVm.urlTest(r.tag)},enabled=running&&!nativeTesting){Text("Test")}
+        Surface(modifier=Modifier.fillMaxSize(),color=MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal=16.dp)) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Text("Proxies",modifier=Modifier.weight(1f),style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold)
+                    TextButton(onClick={showProxies=false}){Text("Close")}
+                }
+                Text("${servers.size} servers · ${servers.count{it.delay>0}} measured",style=MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    Button(onClick={if(singleNative)nativeTest() else if(liveGroup!=null)groupsVm.urlTestGroup(liveGroup.tag)},enabled=running&&(if(singleNative)!nativeTesting else liveGroup!=null),modifier=Modifier.weight(1f)){Text("Test all")}
+                    OutlinedButton(onClick={sort=!sort},modifier=Modifier.weight(1f)){Text(if(sort)"Original order" else "Sort by delay")}
+                }
+                if(!running) Text("Select a server now. Connect to measure real tunnel latency.",style=MaterialTheme.typography.bodySmall)
+                if(running&&(if(singleNative)nativeTesting else groupUi.testingGroups.isNotEmpty())) LinearProgressIndicator(Modifier.fillMaxWidth())
+                LazyColumn(Modifier.fillMaxWidth().weight(1f),contentPadding=PaddingValues(top=8.dp,bottom=12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                    items(modes+servers,key={it.tag}){r->
+                        val active=chosen==r.tag
+                        Card(onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null),colors=CardDefaults.cardColors(containerColor=if(active)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow)){
+                            Row(Modifier.fillMaxWidth().padding(13.dp),verticalAlignment=Alignment.CenterVertically){
+                                RadioButton(selected=active,onClick={pick(r.tag)},enabled=!busy&&!transition&&(!running||liveGroup!=null))
+                                Column(Modifier.weight(1f)){
+                                    Text(displayTag(r.tag),fontWeight=FontWeight.SemiBold,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                    Text(r.protocol,style=MaterialTheme.typography.bodySmall,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                }
+                                if(running) {
+                                    Column(horizontalAlignment=Alignment.End){
+                                        Text(if(r.delay>0)"${r.delay} ms" else "—",color=if(r.delay>0)accent else MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.labelLarge)
+                                        TextButton(onClick={if(singleNative)nativeTest() else groupsVm.urlTest(r.tag)},enabled=running&&!nativeTesting){Text("Test")}
+                                    }
                                 }
                             }
                         }
                     }
+                    if(rows.isEmpty()) item{Text(if(running)"Waiting for the active engine's proxy list. No old server is shown as active." else "No selectable proxy group. Use + to import a VPN profile or choose one in the profile list.")}
                 }
-                if(rows.isEmpty()) item{Text(if(running)"Waiting for the active engine's proxy list. No old server is shown as active." else "No selectable proxy group. Use + to import a VPN profile or choose one in the profile list.")}
             }
         }
     }
