@@ -3,6 +3,8 @@ package io.nekohasekai.sfa.secure
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import android.os.UserManager
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.os.PowerManager
@@ -32,10 +34,39 @@ object PrivacyGuard {
         }
     }
     fun enabled(c:Context)=rules(c).isNotEmpty()
-    fun save(c:Context,rules:List<PrivacyRule>):Boolean{
+    @Synchronized fun save(c:Context,rules:List<PrivacyRule>):Boolean{
         val e=prefs(c).edit().clear().putStringSet("selected",rules.map{it.pkg}.toSet())
         for(r in rules){e.putBoolean("fg:"+r.pkg,r.foreground);e.putBoolean("screen:"+r.pkg,r.screenOff);e.putBoolean("location:"+r.pkg,r.location)}
         return e.commit()
+    }
+    // Never interpret an unexpected PackageManager failure or a hidden installed
+    // app as an uninstall. Only reconcile after user unlock, with full visibility.
+    @Suppress("DEPRECATION")
+    private fun confirmedUninstalled(c:Context,pkg:String):Boolean {
+        if(c.getSystemService(UserManager::class.java)?.isUserUnlocked!=true)return false
+        if(Build.VERSION.SDK_INT>=30&&c.checkSelfPermission("android.permission.QUERY_ALL_PACKAGES")!=PackageManager.PERMISSION_GRANTED)return false
+        val pm=c.packageManager
+        try{
+            pm.getApplicationInfo(pkg,0)
+            return false
+        }catch(_:PackageManager.NameNotFoundException){
+            // MATCH_UNINSTALLED_PACKAGES can return retained records; an
+            // installed but hidden/temporarily unavailable app must stay guarded.
+            return try{
+                val record=pm.getApplicationInfo(pkg,PackageManager.MATCH_UNINSTALLED_PACKAGES)
+                record.flags and ApplicationInfo.FLAG_INSTALLED==0
+            }catch(_:PackageManager.NameNotFoundException){true}
+        }
+    }
+    // Called at the engine transition boundary, before deciding whether the
+    // new session needs a packet gate. Other selected packages remain unchanged.
+    @Synchronized fun reconcileUninstalled(c:Context):Int {
+        val existing=rules(c)
+        val removed=existing.filter{confirmedUninstalled(c,it.pkg)}
+        if(removed.isEmpty())return 0
+        val removedNames=removed.map{it.pkg}.toSet()
+        check(save(c,existing.filterNot{it.pkg in removedNames})){"Privacy Guard: could not save reconciled app list"}
+        return removed.size
     }
     private fun uid(c:Context,pkg:String):Int?=runCatching{
         @Suppress("DEPRECATION")

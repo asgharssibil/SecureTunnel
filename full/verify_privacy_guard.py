@@ -36,3 +36,12 @@ assert "Settings.ACTION_VPN_SETTINGS" in ui
 assert "Android's system Download Manager" in ui
 assert "do not certify zero leaks" in ui
 print("In-app setup and diagnostics guide wiring verified")
+assert 'fun reconcileUninstalled(c:Context):Int' in guard
+assert 'ApplicationInfo.FLAG_INSTALLED==0' in guard
+assert 'isUserUnlocked!=true' in guard
+assert 'QUERY_ALL_PACKAGES' in guard
+assert 'catch(_:PackageManager.NameNotFoundException)' in guard
+assert 'check(save(c,existing.filterNot{it.pkg in removedNames}))' in guard
+assert box.index('PrivacyGuard.reconcileUninstalled(service)') < box.index('val privacy = PrivacyGuard.enabled(service)')
+assert 'selected application unavailable; review settings' in guard
+print("Uninstalled-app reconciliation and fail-closed source checks passed")

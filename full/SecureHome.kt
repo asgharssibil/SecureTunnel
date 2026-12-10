@@ -194,7 +194,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val awgVerified=actualAmnezia&&handshakeAge<=180
     val actualDelay=if(singleNative)nativeLatency else if(profileConfirmed && liveGroup!=null && (!actualAmnezia||awgVerified) && actual.isNotBlank()) groupUi.groups.flatMap{it.items}.firstOrNull{it.tag==actual&&it.urlTestDelay>0}?.urlTestDelay else null
     val selectedSub=subs.firstOrNull{it.profileId==ui.selectedProfileId}
-    LaunchedEffect(status) { groupsVm.updateServiceStatus(status) }
+    LaunchedEffect(status) {
+        groupsVm.updateServiceStatus(status)
+        guardCount=PrivacyGuard.rules(ctx).size
+    }
     LaunchedEffect(ui.selectedProfileId,status,revision) {
         subs=store.list()
         localProfile=-1L

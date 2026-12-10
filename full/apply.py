@@ -1005,8 +1005,9 @@ vpn_service.write_text(s)
 replace(box_service, "import io.nekohasekai.sfa.secure.SmartGuardPolicy", "import io.nekohasekai.sfa.secure.SmartGuardPolicy\nimport io.nekohasekai.sfa.secure.PrivacyGuard")
 replace(box_service, "    private suspend fun startSecureEngine(content: String, options: OverrideOptions) {\n        val vpn = service as? VPNService", '''    private suspend fun startSecureEngine(content: String, options: OverrideOptions) {
         val vpn = service as? VPNService
-        val privacy = PrivacyGuard.enabled(service)
         PrivacyGuard.pause()
+        PrivacyGuard.reconcileUninstalled(service)
+        val privacy = PrivacyGuard.enabled(service)
         if (privacy) {
             require(vpn != null) { "Privacy Guard requires VPN service" }
             vpn.establishSmartGuard()
