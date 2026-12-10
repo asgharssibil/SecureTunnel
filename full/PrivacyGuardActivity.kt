@@ -70,6 +70,7 @@ class PrivacyGuardActivity:ComponentActivity(){
         var detector by remember{mutableStateOf(false)}
         var tick by remember{mutableIntStateOf(0)}
         var diagnostics by remember{mutableStateOf(false)}
+        var showGuide by remember{mutableStateOf(saved.isEmpty())}
         LaunchedEffect(Unit){
             apps=withContext(Dispatchers.IO){
                 @Suppress("DEPRECATION")
@@ -125,6 +126,39 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 Text("Strict filtering can also interrupt unidentifiable traffic, shared system DNS, fragments and other non-TCP/UDP packets. Android cannot attribute all delegated requests or guarantee selective lockdown. Only supported full-tunnel profiles can be used in Guard mode. Device security tests are still required.",style=MaterialTheme.typography.bodySmall)
                                 if(Build.VERSION.SDK_INT<29)Text("Protection Unavailable · requires Android 10 or later",color=MaterialTheme.colorScheme.error)
                                 if(!stopped)Text("Selection changes require a disconnected VPN and released local guard.",color=MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                    item{
+                        ElevatedCard(Modifier.fillMaxWidth()){
+                            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                                Row(verticalAlignment=Alignment.CenterVertically){
+                                    Text("Setup & test guide",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                                    TextButton(onClick={showGuide=!showGuide}){Text(if(showGuide)"Hide" else "Show")}
+                                }
+                                if(showGuide){
+                                    Text("1. Enable foreground detection",fontWeight=FontWeight.SemiBold)
+                                    Text("Open Accessibility, then Installed apps (or Downloaded apps), then SecureTunnel Privacy Guard. Turn the main switch On. Confirm the system prompt. The shortcut switch is optional and can remain Off.")
+                                    OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Open Accessibility")}
+                                    Text("2. If Android denies access",fontWeight=FontWeight.SemiBold)
+                                    Text("On Android 13 and later, sideloaded APKs can have Restricted Settings. On Samsung, open Settings > Apps > SecureTunnel, tap the three-dot menu in App info, choose Allow restricted settings if available, and confirm with your device credentials. Then return to Accessibility and enable the main switch.")
+                                    Text("If the menu is missing or your device administrator blocks access, do not disable device security or uninstall the app. Foreground-only Internet cannot operate until the detector is available.",style=MaterialTheme.typography.bodySmall)
+                                    OutlinedButton(onClick={appSettings(packageName)},modifier=Modifier.fillMaxWidth()){Text("Open SecureTunnel app info")}
+                                    Text("3. Choose apps and save",fontWeight=FontWeight.SemiBold)
+                                    Text("Close sensitive apps first. Disconnect VPN and release the local Smart Kill Switch guard if it is still active. Search for an installed app, enable its selection switch, and keep Foreground-only Internet and Block Internet When Screen Is Off enabled. Location Permission Check reports grants; Require VPN Connection is mandatory. Tap Save guard settings, confirm, then connect a supported full-tunnel profile.")
+                                    Text("4. Check location and VPN lockdown",fontWeight=FontWeight.SemiBold)
+                                    Text("Use Open app permission settings to deny Location manually if desired. SecureTunnel cannot revoke another app's location grants. In Android VPN settings, enable Always-on VPN and Block connections without VPN for protection when the VPN service stops. System lockdown may block bypass apps; do not turn it off merely to make a test pass.")
+                                    OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_VPN_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Open VPN settings")}
+                                    HorizontalDivider()
+                                    Text("5. Test without a sensitive account",fontWeight=FontWeight.SemiBold)
+                                    Text("Use a separate ordinary app, for example Samsung Internet or Firefox, not your banking app, messaging account or primary AI app. Initially select only the test app. Keep an unselected browser as a control. Connect VPN and confirm Packet gate: Attached in Diagnostics. In the selected browser, start a long download of a non-sensitive test file from a trusted source, with no login.")
+                                    Text("Press Home while the transfer is active, wait briefly, and open the unselected browser to check it still loads pages. Repeat with Recents, the notification shade, another app and screen lock. Reopen the selected browser and check that a fresh request can succeed. Downloads handled by Android's system Download Manager or another UID do not prove the selected app's network path.")
+                                    Text("Repeat on Wi-Fi and mobile data, including switching between them, and with both supported VPN engines. Do not assume a cached page, paused download or continued server-side operation proves blocking or leakage.")
+                                    Text("6. Read Diagnostics",fontWeight=FontWeight.SemiBold)
+                                    Text("Expand Privacy Guard Diagnostics below. Compare Known selected-UID deny decisions, Blocked packets, Last observed foreground exit and Observed exit → first denied packet before and after the test. An attached gate and positive counters support the test but do not certify zero leaks. If counters stay at zero, no attributable packets may have been attempted. Reliable validation requires a controlled endpoint and real device traffic observations.",style=MaterialTheme.typography.bodySmall)
+                                    Text("Experimental protection: do not rely on this build for sensitive applications until validated. Unknown traffic may affect other apps. No full-stop guarantee without Android Lockdown.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick={diagnostics=true}){Text("Enable diagnostics below")}
+                                }
                             }
                         }
                     }

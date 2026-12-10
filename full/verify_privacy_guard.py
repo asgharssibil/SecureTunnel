@@ -27,3 +27,12 @@ assert "TYPE_APPLICATION" in focus and "w.root?.packageName" in focus
 assert 'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest
 assert manifest.count('android:name=".bg.VPNService"')==1
 print("App Privacy Guard generated-source checks passed; no physical-device claim")
+ui=(base/"secure/PrivacyGuardActivity.kt").read_text()
+assert "Setup & test guide" in ui
+assert "Allow restricted settings" in ui
+assert "appSettings(packageName)" in ui
+assert "Settings.ACTION_ACCESSIBILITY_SETTINGS" in ui
+assert "Settings.ACTION_VPN_SETTINGS" in ui
+assert "Android's system Download Manager" in ui
+assert "do not certify zero leaks" in ui
+print("In-app setup and diagnostics guide wiring verified")
