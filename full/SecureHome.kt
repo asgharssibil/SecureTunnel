@@ -157,6 +157,10 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var showAdd by remember{mutableStateOf(false)}
     var showProxies by remember{mutableStateOf(false)}
     var showEnergy by remember{mutableStateOf(false)}
+    var showRoutingDetails by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
+    var showPrivacyDetails by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
+    var showConnectionDetails by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf(false)}
+    var guardCount by remember{mutableIntStateOf(PrivacyGuard.rules(ctx).size)}
     var energyMode by remember{mutableStateOf(EnergyPolicy.mode(ctx))}
     var busy by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
@@ -225,7 +229,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { dashboard.reloadSecureProfiles(); subs=store.list(); revision++ }
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { dashboard.reloadSecureProfiles(); subs=store.list(); guardCount=PrivacyGuard.rules(ctx).size; revision++ }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -267,7 +271,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                 Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(Color(0xFFF1F6FC)),contentAlignment=Alignment.Center){Image(painterResource(R.drawable.ic_launcher_foreground),contentDescription=null,modifier=Modifier.fillMaxSize())}
                 Column {Text("SecureTunnel",fontWeight=FontWeight.Bold);Text("PRIVATE NETWORK",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.primary)}
             }
-        },actions={IconButton(onClick={showAdd=true},enabled=!busy){Icon(Icons.Default.Add,"Add VPN profile")}})
+        },actions={TextButton(onClick={ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java))}){Text("Guard")};IconButton(onClick={showAdd=true},enabled=!busy){Icon(Icons.Default.Add,"Add VPN profile")}})
     }
     val padding=LocalScaffoldPadding.current
     val accent=MaterialTheme.colorScheme.primary
@@ -319,7 +323,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             nativeLatency=result.ms;nativeTestStatus=result.status
         }finally{nativeTesting=false}
     }
-    LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=18.dp,end=18.dp,top=10.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+    LazyColumn(Modifier.fillMaxSize().padding(padding),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=18.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item {
             ElevatedCard(Modifier.fillMaxWidth(),shape=RoundedCornerShape(24.dp)) {
                 Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -340,7 +344,18 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             }
         }
         item {
-            Box(Modifier.fillMaxWidth().height(270.dp),contentAlignment=Alignment.Center) {
+            ElevatedCard(onClick={ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java))},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(18.dp)){
+                Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text("App Privacy Guard",fontWeight=FontWeight.Bold)
+                        Text(if(guardCount==0)"No apps selected" else "$guardCount selected · open to verify protection",style=MaterialTheme.typography.bodySmall)
+                    }
+                    Text("Open ›",color=accent,style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        item {
+            Box(Modifier.fillMaxWidth().height(228.dp),contentAlignment=Alignment.Center) {
                 val ring=accent.copy(alpha=if(running) .20f else .08f)
                 // Frame state is read only in Canvas; no recurring Home recomposition.
                 // Lazy item disposal, lifecycle pause, screen off and battery saver cancel the loop.
@@ -382,13 +397,13 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     Surface(onClick={
                         if(ui.selectedProfileId<0){showAdd=true}
                         else if(!transition&&!busy) dashboard.toggleService()
-                    },enabled=!transition&&!busy,modifier=Modifier.size(154.dp).border(2.dp,tone.copy(alpha=.65f),CircleShape),shape=CircleShape,color=if(running) accent else MaterialTheme.colorScheme.surfaceContainerHigh,shadowElevation=12.dp) {
+                    },enabled=!transition&&!busy,modifier=Modifier.size(132.dp).border(2.dp,tone.copy(alpha=.65f),CircleShape),shape=CircleShape,color=if(running) accent else MaterialTheme.colorScheme.surfaceContainerHigh,shadowElevation=12.dp) {
                         Box(contentAlignment=Alignment.Center) {
                             if(transition) CircularProgressIndicator(Modifier.size(56.dp))
                             else Icon(if(running) Icons.Default.Stop else Icons.Default.PlayArrow,if(running)"Disconnect" else "Connect",Modifier.size(65.dp),tint=if(running)MaterialTheme.colorScheme.onPrimary else accent)
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(10.dp))
                     AnimatedContent(targetState=status,label="VPN status") { st ->
                         Text(when(st){Status.Started->if(busy)"Switching / applying…" else if(!profileConfirmed)"VPN active · profile unconfirmed" else if(nativeTag==null&&liveGroup==null&&local.rows.isNotEmpty())"VPN active · loading proxies" else if(actualAmnezia&&!awgVerified)"Native tunnel · waiting for peer" else if(singleNative&&privacy.audit==null&&nativeLatency==null)"Peer authenticated" else "Connected";Status.Starting->"Connecting…";Status.Stopping->"Disconnecting…";else->if(privacy.guarded)"Protected · disconnected" else "Disconnected"},fontWeight=FontWeight.Bold,style=MaterialTheme.typography.headlineSmall)
                     }
@@ -400,24 +415,6 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                 }
             }
         }
-        item {
-            ElevatedCard(Modifier.fillMaxWidth()){
-                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
-                    if(actualAmnezia){
-                        Text(if(nativeTag!=null)"Native Direct · status" else "AmneziaWG · compatibility path",fontWeight=FontWeight.Bold)
-                        Text(if(awgVerified)"Authenticated peer handshake · ${handshakeAge}s ago" else if(handshake>0)"Last handshake ${handshakeAge}s ago; current connection unverified" else "Waiting for authenticated peer handshake",color=if(awgVerified)accent else MaterialTheme.colorScheme.error)
-                        awgStats?.let{Text("Peer RX ${it.optLong("rx")} B · TX ${it.optLong("tx")} B",style=MaterialTheme.typography.bodySmall)}
-                        if(nativeTag==null&&directReason.isNotBlank())Text("Why: $directReason",style=MaterialTheme.typography.bodySmall)
-                        if(singleNative)TextButton(onClick={nativeTest()},enabled=!nativeTesting){Text(if(nativeTesting)"Testing…" else "Test VPN connection")}
-                        Text("Handshake confirms peer authentication, not Internet reachability. Verify exit IP and browser traffic.",style=MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick={showHandoff=true},enabled=!transition&&!busy,modifier=Modifier.fillMaxWidth()){Text("Switch to another VPN")}
-                }
-            }
-        }
-        item { QuickRoutingCard(status,foreground&&resumed&&interactive) }
-        item { HomePrivacyCard(privacy,running,chosen=="Balance • Round robin") }
-        item { ElevatedCard(onClick={ctx.startActivity(Intent(ctx,LeakMonitorActivity::class.java))},modifier=Modifier.fillMaxWidth()){Column(Modifier.padding(16.dp)){Text("Security tests & monitoring",fontWeight=FontWeight.Bold);Text("IPv4 / IPv6 · DNS · background reminder · history",style=MaterialTheme.typography.bodySmall)}} }
         item {
             ElevatedCard(onClick={showProxies=true},modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
@@ -444,9 +441,58 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Split Tunneling",fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis)
-                        Text(if(!splitEnabled)"All apps use VPN" else if(splitMode==io.nekohasekai.sfa.database.Settings.PER_APP_PROXY_INCLUDE)"$splitCount selected · VPN only" else "$splitCount selected · bypass VPN",style=MaterialTheme.typography.bodySmall)
+                        Text(if(!splitEnabled)"Manual split off" else if(splitMode==io.nekohasekai.sfa.database.Settings.PER_APP_PROXY_INCLUDE)"$splitCount selected · VPN only" else "$splitCount selected · bypass VPN",style=MaterialTheme.typography.bodySmall)
                     }
                     Text("›",style=MaterialTheme.typography.headlineMedium)
+                }
+            }
+        }
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()){
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Chrome VPN / Direct",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                    TextButton(onClick={showRoutingDetails=!showRoutingDetails}){Text(if(showRoutingDetails)"Hide" else "Open")}
+                }
+            }
+        }
+        if(showRoutingDetails)item { QuickRoutingCard(status,foreground&&resumed&&interactive) }
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()){
+                Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){
+                        Text("Privacy & Kill Switch",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
+                        TextButton(onClick={showPrivacyDetails=!showPrivacyDetails}){Text(if(showPrivacyDetails)"Hide" else "Details")}
+                    }
+                    val flags=privacy.protection
+                    Text("Mode: "+privacy.mode.name+" · System lockdown: "+if(flags<0)"Unknown" else if(flags and 2!=0)"On" else "Off",style=MaterialTheme.typography.bodySmall)
+                    if(privacy.guarded){
+                        Text("Local guard active · no VPN server",color=accent,fontWeight=FontWeight.Medium)
+                        TextButton(onClick={privacy.releaseDialog=true}){Text("Release local guard")}
+                    }else if(!running&&privacy.physicalOnline==true){
+                        Text("VPN disconnected · direct Internet may be available",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(privacy.splitBypass&&(flags>=0&&flags and 2!=0||flags<0&&privacy.lastProtection>=0&&privacy.lastProtection and 2!=0))Text("Lockdown may block bypass apps.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    if(!running&&privacy.restoreNeeded)Text("Restore saved timezone in Details.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    if(running&&privacy.audit!=null)Text("Exit: "+privacy.audit?.country.orEmpty()+" · "+privacy.audit?.ip.orEmpty(),style=MaterialTheme.typography.bodySmall)
+                    if(running&&privacy.audit?.timezone?.let{it.isNotBlank()&&privacy.deviceZone.isNotBlank()&&it!=privacy.deviceZone}==true)Text("Timezone mismatch · see Details",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        if(showPrivacyDetails)item { HomePrivacyCard(privacy,running,chosen=="Balance • Round robin") }
+        item { ElevatedCard(onClick={ctx.startActivity(Intent(ctx,LeakMonitorActivity::class.java))},modifier=Modifier.fillMaxWidth()){Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text("Security tests & monitoring",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));Text("›",color=accent)}} }
+        item {
+            ElevatedCard(Modifier.fillMaxWidth()){
+                Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
+                    Row(verticalAlignment=Alignment.CenterVertically){Text("Connection details",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));TextButton(onClick={showConnectionDetails=!showConnectionDetails}){Text(if(showConnectionDetails)"Hide" else "Show")}}
+                    if(showConnectionDetails&&actualAmnezia){
+                        Text(if(nativeTag!=null)"Native Direct · status" else "AmneziaWG · compatibility path",fontWeight=FontWeight.Bold)
+                        Text(if(awgVerified)"Authenticated peer handshake · ${handshakeAge}s ago" else if(handshake>0)"Last handshake ${handshakeAge}s ago; current connection unverified" else "Waiting for authenticated peer handshake",color=if(awgVerified)accent else MaterialTheme.colorScheme.error)
+                        awgStats?.let{Text("Peer RX ${it.optLong("rx")} B · TX ${it.optLong("tx")} B",style=MaterialTheme.typography.bodySmall)}
+                        if(nativeTag==null&&directReason.isNotBlank())Text("Why: $directReason",style=MaterialTheme.typography.bodySmall)
+                        if(singleNative)TextButton(onClick={nativeTest()},enabled=!nativeTesting){Text(if(nativeTesting)"Testing…" else "Test VPN connection")}
+                        Text("Handshake confirms peer authentication, not Internet reachability. Verify exit IP and browser traffic.",style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(showConnectionDetails)TextButton(onClick={showHandoff=true},enabled=!transition&&!busy,modifier=Modifier.fillMaxWidth()){Text("Switch to another VPN")}
                 }
             }
         }

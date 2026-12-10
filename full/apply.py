@@ -1044,3 +1044,38 @@ s = s.replace("    internal fun onRevoke() {\n        vpnRevoked", "    internal
 s = s.replace("    internal fun onDestroy() {\n        idleModeUpdates", "    internal fun onDestroy() {\n        PrivacyGuard.pause()\n        idleModeUpdates")
 s = s.replace("        loadedProfileId = -1L\n        withContext(Dispatchers.Main) {\n            status.value = Status.Starting", "        PrivacyGuard.pause()\n        loadedProfileId = -1L\n        withContext(Dispatchers.Main) {\n            status.value = Status.Starting")
 box_service.write_text(s)
+
+
+# v0.13.2: reserve the actual measured status overlay height on Settings.
+# Do not change other destinations' scaffold contracts or the Proxies dialog.
+replace(main, "import androidx.compose.ui.Modifier\n", "import androidx.compose.ui.Modifier\nimport androidx.compose.ui.layout.onSizeChanged\nimport androidx.compose.ui.platform.LocalDensity\n")
+replace(main, "                    val bottomOverlayPadding = paddingValues.calculateBottomPadding()", '''                    val bottomOverlayPadding = paddingValues.calculateBottomPadding()
+                    var measuredStatusOverlay by remember { mutableStateOf(0) }
+                    val settingsRoot = currentRootRoute == Screen.Settings.route && !isSubScreen
+                    val measuredExtra = with(LocalDensity.current) {
+                        (measuredStatusOverlay.toDp() - bottomOverlayPadding).coerceAtLeast(0.dp)
+                    }
+                    val settingsOverlaySpace = if (settingsRoot && showStatusBar) {
+                        if (useNavigationRail) 104.dp else measuredExtra
+                    } else 0.dp''')
+replace(main, '''                        modifier = Modifier.fillMaxSize(),
+                    )
+                    if (!useNavigationRail)''', '''                        modifier = Modifier.fillMaxSize().padding(bottom = settingsOverlaySpace),
+                    )
+                    if (!useNavigationRail)''')
+s = main.read_text()
+anchor = "modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomOverlayPadding),"
+assert s.count(anchor) == 2, "status overlay modifiers changed"
+s = s.replace(anchor, "modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { measuredStatusOverlay = it.height }.padding(bottom = bottomOverlayPadding),")
+main.write_text(s)
+settings_screen = base / "compose/screen/settings/SettingsScreen.kt"
+replace(settings_screen, '''            .verticalScroll(rememberScrollState())
+            .padding(
+                top = scaffoldPadding.calculateTopPadding() + 8.dp,
+                bottom = scaffoldPadding.calculateBottomPadding() + 8.dp,
+            ),''', '''            .padding(
+                top = scaffoldPadding.calculateTopPadding(),
+                bottom = scaffoldPadding.calculateBottomPadding(),
+            )
+            .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp),''')

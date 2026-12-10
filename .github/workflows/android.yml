@@ -37,6 +37,7 @@ jobs:
           python3 overlay/full/verify_app_routing.py core/clients/android
           python3 overlay/full/verify_profile_share.py core/clients/android
           python3 overlay/full/verify_privacy_guard.py core/clients/android
+          python3 overlay/full/verify_compact_home.py core/clients/android
           python3 overlay/full/apply_core.py core
           gofmt -w core/option/group.go core/protocol/group/urltest.go core/route/route.go
       - name: Fetch pinned AmneziaWG native source
