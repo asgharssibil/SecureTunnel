@@ -137,3 +137,30 @@ replace("protocol/wireguard/endpoint.go", "func (w *Endpoint) PreMatchFlow(netwo
 
 # v0.12.4: gomobile entrypoint for the official native Android TUN path.
 shutil.copy2(overlay / "secure_direct_android.go", root / "experimental/libbox/secure_direct_android.go")
+
+# App Privacy Guard: one packet policy shared by the compatibility and native paths.
+privacy = root / "common/secureprivacy"
+privacy.mkdir(parents=True, exist_ok=True)
+for source, target in (
+    ("privacy_packet.go","packet.go"), ("privacy_policy.go","policy.go"),
+    ("privacy_relay_linux.go","relay_linux.go"), ("privacy_packet_test.go","packet_test.go"),
+    ("privacy_relay_test.go","relay_linux_test.go"),
+):
+    shutil.copy2(overlay / source, privacy / target)
+for name in ("secure_privacy_binding.go","secure_privacy_tun_android.go","secure_privacy_tun_stub.go","secure_privacy_awg_android.go"):
+    shutil.copy2(overlay / name, root / "experimental/libbox" / name)
+replace("experimental/libbox/service.go", "return tun.New(*options)", "return securePrivacyOpen(*options)")
+replace("protocol/tun/inbound.go", '"github.com/sagernet/sing-box/common/taskmonitor"', '"github.com/sagernet/sing-box/common/taskmonitor"\n\t"github.com/sagernet/sing-box/common/secureprivacy"')
+for kind, proto in (("Connection",6),("PacketConnection",17)):
+    typ = "net.Conn" if kind == "Connection" else "N.PacketConn"
+    anchor = f"func (t *Inbound) New{kind}Ex(ctx context.Context, conn {typ}, source M.Socksaddr, destination M.Socksaddr, onClose N.CloseHandlerFunc) {{"
+    replace("protocol/tun/inbound.go", anchor, anchor + f"""
+    release, allowed := secureprivacy.Track(secureprivacy.Flow{{Protocol:{proto},Source:source.AddrPort(),Destination:destination.AddrPort()}}, conn)
+    if !allowed {{
+        N.CloseOnHandshakeFailure(conn,onClose,E.New("privacy policy blocked connection"))
+        return
+    }}
+    onClose = N.AppendClose(onClose,func(error){{release()}})
+""")
+anchor = "func (t *Inbound) NewDNSPacket(payload []byte, source M.Socksaddr, destination M.Socksaddr, writer N.PacketWriter) {"
+replace("protocol/tun/inbound.go", anchor, anchor + "\n\tif !secureprivacy.AllowFlow(secureprivacy.Flow{Protocol:17,Source:source.AddrPort(),Destination:destination.AddrPort()}) {return}\n")

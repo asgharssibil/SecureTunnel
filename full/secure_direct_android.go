@@ -55,7 +55,7 @@ func SecureDirectStart(fd int32, uapi string, tag string, protector SecureSocket
     t,_,err:=tun.CreateUnmonitoredTUNFromFD(dup)
     if err!=nil{return fmt.Errorf("could not open native Android TUN")}
     bind:=&secureProtectedBind{conn.NewStdNetBind().(*conn.StdNetBind),protector}
-    d:=device.NewDevice(t,bind,device.NewLogger(device.LogLevelSilent,""))
+    d:=device.NewDevice(securePrivacyAWG(t),bind,device.NewLogger(device.LogLevelSilent,""))
     if err=d.IpcSet(uapi);err!=nil{d.Close();return fmt.Errorf("native client configuration rejected")}
     if err=d.Up();err!=nil{d.Close();return fmt.Errorf("native engine or protected UDP bind failed")}
     secureDirect=&secureDirectState{dev:d,tag:tag}
