@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import androidx.core.location.LocationManagerCompat
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -43,7 +45,7 @@ class PrivacyGuardActivity:ComponentActivity(){
             "Precise location" to granted(fine),
             "Approximate / coarse location" to granted(coarse),
             "Background location" to granted(permission(pkg,Manifest.permission.ACCESS_BACKGROUND_LOCATION)),
-            "GPS / location services" to (if(getSystemService(LocationManager::class.java).isLocationEnabled)"Device enabled" else "Device disabled"),
+            "GPS / location services" to (if(LocationManagerCompat.isLocationEnabled(getSystemService(LocationManager::class.java)))"Device enabled" else "Device disabled"),
             "Nearby Wi-Fi devices" to granted(permission(pkg,"android.permission.NEARBY_WIFI_DEVICES")),
             "Bluetooth scan" to granted(permission(pkg,"android.permission.BLUETOOTH_SCAN")),
             "IP location" to "VPN exit IP may reveal approximate location",
@@ -121,6 +123,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 Text(if(flags>=0&&flags and 2!=0)"Android Lockdown enabled · Bypass may be blocked" else "System Lockdown not confirmed. If VPN stops, per-app protection cannot be guaranteed.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                                 OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_VPN_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Always-on VPN / Lockdown")}
                                 Text("Strict filtering can also interrupt unidentifiable traffic, shared system DNS, fragments and other non-TCP/UDP packets. Android cannot attribute all delegated requests or guarantee selective lockdown. Only supported full-tunnel profiles can be used in Guard mode. Device security tests are still required.",style=MaterialTheme.typography.bodySmall)
+                                if(Build.VERSION.SDK_INT<29)Text("Protection Unavailable · requires Android 10 or later",color=MaterialTheme.colorScheme.error)
                                 if(!stopped)Text("Selection changes require a disconnected VPN and released local guard.",color=MaterialTheme.colorScheme.error)
                             }
                         }
@@ -133,7 +136,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                     items(shown,key={it.pkg}){a->
                         val rule=draft.firstOrNull{it.pkg==a.pkg}
                         val old=saved.firstOrNull{it.pkg==a.pkg}
-                        val editable=stopped&&!busy&&PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
+                        val editable=Build.VERSION.SDK_INT>=29&&stopped&&!busy&&PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
                         ElevatedCard(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 Row(verticalAlignment=Alignment.CenterVertically){

@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.ConnectivityManager
 import android.net.InetAddresses
 import android.os.PowerManager
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import io.nekohasekai.libbox.Libbox
@@ -132,6 +133,7 @@ object PrivacyGuard {
         val app=c.applicationContext
         val rs=rules(app)
         if(rs.isEmpty()){clear();return}
+        require(Build.VERSION.SDK_INT>=29){"Privacy Guard requires Android 10 or later for UID ownership checks"}
         val groups=rs.groupBy{r->
             val u=uid(app,r.pkg)?:error("Privacy Guard: selected application unavailable; review settings")
             require(selectable(app,r.pkg,u)){"Privacy Guard: selected UID cannot be isolated"}
@@ -142,7 +144,7 @@ object PrivacyGuard {
         session=s
         Libbox.securePrivacySetClassifier(object:SecurePrivacyClassifier{
             override fun classifyFlow(protocol:Int,sourceAddress:String,sourcePort:Int,destinationAddress:String,destinationPort:Int):Int{
-                if(session!==s||!s.ready)return UNKNOWN
+                if(session!==s||!s.ready||Build.VERSION.SDK_INT<29)return UNKNOWN
                 val u=runCatching{
                     s.connectivity.getConnectionOwnerUid(protocol,
                         InetSocketAddress(InetAddresses.parseNumericAddress(sourceAddress),sourcePort),
