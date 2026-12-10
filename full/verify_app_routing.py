@@ -7,7 +7,8 @@ q=(base/"secure/QuickRouting.kt").read_text()
 split=(base/"secure/SplitTunnelingScreen.kt").read_text()
 tile=(base/"secure/ChromeRouteTile.kt").read_text()
 vpn=(base/"bg/VPNService.kt").read_text()
-assert "QuickRouting.runtimeProfile(content), options" in box
+assert "val runtime = io.nekohasekai.sfa.secure.QuickRouting.runtimeProfile(content)" in box
+assert "commandServer.startOrReloadService(if (privacy) PrivacyGuard.compatibleProfile(runtime) else runtime, options)" in box
 assert 'if(!Settings.perAppProxyEnabled)return content' in q
 assert 'tun.remove("include_package")' in q and 'tun.remove("exclude_package")' in q
 assert "require(tuns.size==1)" in q
