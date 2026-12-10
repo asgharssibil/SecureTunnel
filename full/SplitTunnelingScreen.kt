@@ -141,7 +141,7 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
                         val oldList=Settings.perAppProxyList.toSet()
                         val oldManaged=Settings.perAppProxyManagedMode
                         val oldEffective=currentRouting()
-                        fun expected(d:RoutingDraft,p:String)=if(!d.enabled)profilePolicy?.route(p)?:1 else if(d.mode==Settings.PER_APP_PROXY_INCLUDE){if(p in d.packages)1 else 0}else{if(p in d.packages)0 else 1}
+                        fun expected(d:RoutingDraft,p:String)=if(PrivacyGuard.isGuarded(context,p))1 else if(!d.enabled)profilePolicy?.route(p)?:1 else if(d.mode==Settings.PER_APP_PROXY_INCLUDE){if(p in d.packages)1 else 0}else{if(p in d.packages)0 else 1}
                         val candidates=(draft.packages+oldEffective.packages+profilePolicy?.packages.orEmpty()+setOf(QuickRouting.CHROME)+apps.take(1).map{it.pkg}).filter{pkg->apps.any{it.pkg==pkg}}.toSet()
                         if(running&&candidates.isEmpty()){
                             message="No installed app routes available to verify."
@@ -221,19 +221,20 @@ fun SplitTunnelingScreen(onBack:()->Unit,serviceStatus:Status) {
             if(failed)Row(verticalAlignment=Alignment.CenterVertically){Text("Cannot load apps",Modifier.weight(1f));TextButton(onClick={reload++}){Text("Retry")}}
             LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=4.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                 items(visible,key={it.pkg}){app->
-                    val checked=app.pkg in selected
+                    val guarded=PrivacyGuard.isGuarded(context,app.pkg)
+                    val checked=if(guarded)include else app.pkg in selected
                     val sameUid=apps.filter{it.uid==app.uid}.map{it.pkg}.toSet()
                     fun toggle(){selected=if(checked)selected-sameUid else selected+sameUid}
                     val icon by produceState<Bitmap?>(null,app.pkg){
                         value=withContext(Dispatchers.IO){runCatching{pm.getApplicationIcon(app.pkg).toBitmap(72,72)}.getOrNull()}
                     }
-                    Surface(color=if(checked)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,shape=RoundedCornerShape(14.dp),modifier=Modifier.fillMaxWidth().clickable(enabled=!saving,onClick=::toggle)){
+                    Surface(color=if(checked)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,shape=RoundedCornerShape(14.dp),modifier=Modifier.fillMaxWidth().clickable(enabled=!saving&&!guarded,onClick=::toggle)){
                         Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=6.dp),verticalAlignment=Alignment.CenterVertically){
                             val bitmap=icon
                             if(bitmap!=null)Image(bitmap.asImageBitmap(),null,Modifier.size(36.dp))else Box(Modifier.size(36.dp))
                             Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)){Text(app.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium);Text(app.pkg,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall);if(!app.enabled||!app.internet)Text(if(!app.enabled)"Disabled app" else "No Internet permission reported",style=MaterialTheme.typography.labelSmall)}
-                            Checkbox(checked=checked,onCheckedChange={toggle()},enabled=!saving)
+                            Column(Modifier.weight(1f)){Text(app.name,maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Medium);Text(app.pkg,maxLines=1,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodySmall);if(guarded)Text("App Privacy Guard · VPN required",style=MaterialTheme.typography.labelSmall);if(!app.enabled||!app.internet)Text(if(!app.enabled)"Disabled app" else "No Internet permission reported",style=MaterialTheme.typography.labelSmall)}
+                            Checkbox(checked=checked,onCheckedChange={toggle()},enabled=!saving&&!guarded)
                         }
                     }
                 }

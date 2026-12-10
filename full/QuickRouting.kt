@@ -44,6 +44,7 @@ object QuickRouting {
         c.packageManager.getApplicationLabel(c.packageManager.getApplicationInfo(pkg,0)).toString()
     }.getOrDefault(pkg)
     fun configuredVpn(pkg:String):Boolean {
+        if(PrivacyGuard.isGuarded(io.nekohasekai.sfa.Application.application,pkg))return true
         if(!Settings.perAppProxyEnabled)return true
         val listed=pkg in Settings.getEffectivePerAppProxyList()
         return if(Settings.getEffectivePerAppProxyMode()==Settings.PER_APP_PROXY_INCLUDE)listed else !listed
@@ -163,6 +164,7 @@ object QuickRouting {
     }
     suspend fun set(c:Context,pkg:String,vpn:Boolean):String=lock.withLock {
         if(pkg==c.packageName)return@withLock "Cannot change SecureTunnel's own route."
+        if(!vpn&&PrivacyGuard.isGuarded(c,pkg))return@withLock "App Privacy Guard requires this UID to use VPN."
         Settings.dataStore.initialize()
         if(Settings.perAppProxyEnabled&&Settings.perAppProxyManagedMode)return@withLock "Disable managed routing in Split Tunneling first."
         val active=activeProfile(c)

@@ -1,7 +1,7 @@
 name: Build SecureTunnel VPN
 on:
   push:
-    branches: [main]
+    branches: [main, privacy-guard]
   workflow_dispatch:
 permissions:
   contents: read
@@ -36,6 +36,7 @@ jobs:
           python3 overlay/full/verify_proxy_layout.py core/clients/android
           python3 overlay/full/verify_app_routing.py core/clients/android
           python3 overlay/full/verify_profile_share.py core/clients/android
+          python3 overlay/full/verify_privacy_guard.py core/clients/android
           python3 overlay/full/apply_core.py core
           gofmt -w core/option/group.go core/protocol/group/urltest.go core/route/route.go
       - name: Fetch pinned AmneziaWG native source
@@ -67,6 +68,117 @@ jobs:
           go get github.com/amnezia-vpn/amneziawg-go/v3/device@v3.0.0
           gofmt -w option/wireguard.go protocol/wireguard/endpoint.go transport/wireguard/*.go
           go test ./protocol/group ./route ./option
+          go test -race ./common/secureprivacy
+          go test ./common/secureprivacy -run '^          go test -tags with_gvisor,with_wireguard ./transport/wireguard ./protocol/wireguard
+          go test github.com/amnezia-vpn/amneziawg-go/v3/conn -run TestSecureProtectSockets -count=1
+          make lib_install
+          export PATH="$PATH:$(go env GOPATH)/bin"
+          go run ./cmd/internal/build_libbox -target android -platform android/arm64
+          mkdir -p clients/android/app/libs
+          cp libbox.aar libbox-legacy.aar clients/android/app/libs/
+          unzip -l libbox.aar | grep 'jni/arm64-v8a/'
+      - name: Install Android SDK
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          "$SDKMANAGER" 'platforms;android-37.1'
+      - name: Build integrated Android app
+        working-directory: core/clients/android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          ./gradlew :app:assembleOtherDebug --no-daemon --stacktrace
+      - name: Sign and verify APK
+        id: verify
+        env:
+          ST_SIGNING_BUNDLE: ${{ secrets.SECURETUNNEL_SIGNING_BUNDLE }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK="$(find core/clients/android/app/build/outputs/apk/other/debug -type f -name '*arm64-v8a*.apk' -print -quit)"
+          test -s "$APK"
+          OUT="dist/SecureTunnel-v${ST_VERSION}-arm64.apk"
+          SIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          AAPT="$(find "$ANDROID_HOME/build-tools" -type f -name aapt | sort -V | tail -1)"
+          SIGNED=false
+          if [ -z "${ST_SIGNING_BUNDLE:-}" ]; then
+            echo '::error::Permanent release signing secret is missing. Refusing to publish an incompatible APK.'
+            exit 1
+          fi
+          if [ -n "${ST_SIGNING_BUNDLE:-}" ]; then
+            umask 077
+            KEY="$(mktemp "$RUNNER_TEMP/secure-signing.XXXXXX")"
+            trap 'rm -f "$KEY"; unset ST_PASSWORD ST_SIGNING_BUNDLE' EXIT
+            export KEY
+            ST_PASSWORD="$(python3 - <<'PY'
+          import os,json,base64
+          x=json.loads(os.environ['ST_SIGNING_BUNDLE'])
+          open(os.environ['KEY'],'wb').write(base64.b64decode(x['keystore'],validate=True))
+          print(x['password'])
+          PY
+            )"
+            echo "::add-mask::$ST_PASSWORD"
+            export ST_PASSWORD
+            unset ST_SIGNING_BUNDLE
+            "$SIGNER" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias securetunnel --ks-pass env:ST_PASSWORD --key-pass env:ST_PASSWORD --v4-signing-enabled false --out "$OUT" "$APK"
+            SIGNED=true
+          else
+            echo "::warning::No private release signing key configured. Build is for CI testing only; no public update will be published."
+            cp "$APK" "$OUT"
+          fi
+          unzip -l "$OUT" | grep -E 'lib/arm64-v8a/libbox\.so'
+          "$SIGNER" verify --verbose --print-certs "$OUT" > "$RUNNER_TEMP/st-verify.txt"
+          cat "$RUNNER_TEMP/st-verify.txt"
+          "$AAPT" dump badging "$OUT" > "$RUNNER_TEMP/st-badging.txt"
+          grep -F "package: name='com.securetunnel.vpn'" "$RUNNER_TEMP/st-badging.txt"
+          grep -F "versionName='$ST_VERSION'" "$RUNNER_TEMP/st-badging.txt"
+          grep -F "versionCode='$ST_VERSION_CODE'" "$RUNNER_TEMP/st-badging.txt"
+          if grep -F "application-debuggable" "$RUNNER_TEMP/st-badging.txt"; then echo "::error::Debuggable APK rejected"; exit 1; fi
+          export SIGNED OUT
+          python3 - <<'PY'
+          import os,json,hashlib,pathlib,re
+          v=json.load(open('overlay/full/release-version.json'))
+          p=pathlib.Path(os.environ['OUT'])
+          digest=hashlib.sha256(p.read_bytes()).hexdigest()
+          (p.parent/(p.name+'.sha256')).write_text(digest+'  '+p.name+'\n')
+          if os.environ['SIGNED']=='true':
+              certs=re.findall(r'(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?)\s*:?\s+certificate SHA-256 digest:\s*([0-9a-fA-F]{64})\b',pathlib.Path(os.environ['RUNNER_TEMP'],'st-verify.txt').read_text(),flags=re.I)
+              assert certs and {c.lower() for c in certs}=={v['signerSha256'].lower()}, 'Unexpected signing certificate'
+              manifest=dict(v,packageName='com.securetunnel.vpn',asset=p.name,sha256=digest,size=p.stat().st_size)
+              (p.parent/'update.json').write_text(json.dumps(manifest,separators=(',',':')))
+          PY
+          echo "signed=$SIGNED" >> "$GITHUB_OUTPUT"
+      - name: Archive corresponding source and build overlay
+        run: |
+          tar --exclude=.git --exclude=.gradle --exclude=build --exclude='*.aar' --exclude='*.apk' -czf dist/SecureTunnel-source.tar.gz core overlay
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SecureTunnel-build-${{ steps.release.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && needs.build.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SecureTunnel-build-${{ needs.build.outputs.version }}
+          path: dist
+      - name: Publish verified stable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          cd dist
+          sha256sum -c "SecureTunnel-v${VERSION}-arm64.apk.sha256"
+          test -s update.json
+          gh release create "v${VERSION}" * --target "$COMMIT" --title "SecureTunnel v${VERSION}" --latest --notes "ARM64 release signed with the permanent SecureTunnel key. Mandatory in-app updates apply to compatible signed installations. GPL-3.0-or-later corresponding source included. Device testing is not certified."
+ -fuzz FuzzParsePacket -fuzztime=5s
           go test -tags with_gvisor,with_wireguard ./transport/wireguard ./protocol/wireguard
           go test github.com/amnezia-vpn/amneziawg-go/v3/conn -run TestSecureProtectSockets -count=1
           make lib_install

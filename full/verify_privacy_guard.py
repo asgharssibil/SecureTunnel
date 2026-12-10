@@ -1,0 +1,29 @@
+"""Verify the generated Android and native overlay wiring before compilation."""
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])/"app/src/main"
+base=root/"java/io/nekohasekai/sfa"
+box=(base/"bg/BoxService.kt").read_text()
+vpn=(base/"bg/VPNService.kt").read_text()
+quick=(base/"secure/QuickRouting.kt").read_text()
+split=(base/"secure/SplitTunnelingScreen.kt").read_text()
+guard=(base/"secure/PrivacyGuard.kt").read_text()
+focus=(base/"secure/PrivacyFocusService.kt").read_text()
+manifest=(root/"AndroidManifest.xml").read_text()
+assert box.count("PrivacyGuard.activate()")==2
+assert "PrivacyGuard.prepare(service)" in box and "PrivacyGuard.verifyGate(" in box
+assert "PrivacyGuard.compatibleProfile(runtime)" in box
+assert "PrivacyGuard.validateProfile(content)" in box
+assert "PrivacyGuard.pause()" in box
+assert "PrivacyGuard.effectivePackages" in vpn
+assert "!PrivacyGuard.enabled(this)" in vpn
+assert "excludeNames.removeAll(PrivacyGuard.guardedPackages(this))" in vpn
+assert "PrivacyGuard.isGuarded(c,pkg)" in quick
+assert "PrivacyGuard.isGuarded(context,p)" in split
+assert "getConnectionOwnerUid" in guard and "LEASE_MS=550L" in guard
+assert "active_filters" in guard and 'tun.put("stack","gvisor")' in guard
+assert "w.isActive" in focus and "w.isFocused" not in focus and "it.isFocused" in focus
+assert "TYPE_APPLICATION" in focus and "w.root?.packageName" in focus
+assert 'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest
+assert manifest.count('android:name=".bg.VPNService"')==1
+print("App Privacy Guard generated-source checks passed; no physical-device claim")

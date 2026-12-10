@@ -946,3 +946,101 @@ replace(box_service, "                commandServer.startOrReloadService(content
 # v0.12.14: locally generated credential-sensitive sharing screen.
 shutil.copy2(overlay / "ProfileShareActivity.kt", dest / "ProfileShareActivity.kt")
 replace(manifest, '<activity android:name=".secure.SubscriptionActivity"', '<activity android:name=".secure.ProfileShareActivity" android:exported="false" android:theme="@style/AppTheme" />\n        <activity android:name=".secure.SubscriptionActivity"')
+
+# App Privacy Guard: one existing VpnService; no second VPN or OS privilege escalation.
+for name in ("PrivacyGuard.kt", "PrivacyFocusService.kt", "PrivacyGuardActivity.kt"):
+    shutil.copy2(overlay / name, dest / name)
+shutil.copy2(overlay / "privacy_guard_accessibility.xml", app / "src/main/res/xml/privacy_guard_accessibility.xml")
+replace(strings, "</resources>", '    <string name="privacy_guard_accessibility_description">Observe focused app package only to enforce App Privacy Guard. No UI text or input is stored or transmitted.</string>\n</resources>')
+replace(manifest, '<activity android:name=".secure.SubscriptionActivity"', '''<activity android:name=".secure.PrivacyGuardActivity" android:exported="false" android:theme="@style/AppTheme" />
+        <service android:name=".secure.PrivacyFocusService" android:label="SecureTunnel Privacy Guard" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true">
+            <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/privacy_guard_accessibility" />
+        </service>
+        <activity android:name=".secure.SubscriptionActivity"''')
+settings_screen = base / "compose/screen/settings/SettingsScreen.kt"
+replace(settings_screen, "        // General Settings Group", '''        androidx.compose.material3.OutlinedButton(
+            onClick = { context.startActivity(android.content.Intent(context, io.nekohasekai.sfa.secure.PrivacyGuardActivity::class.java)) },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        ) { Text("App Privacy Guard") }
+        // General Settings Group''')
+settings_db = base / "database/Settings.kt"
+replace(settings_db, "    private suspend fun needVPNService(): Boolean {", '''    private suspend fun needVPNService(): Boolean {
+        if (io.nekohasekai.sfa.secure.PrivacyGuard.enabled(Application.application)) return true''')
+# Force guarded packages into both normal builders and the drop-only guard.
+replace(vpn_service, "import io.nekohasekai.sfa.database.Settings", "import io.nekohasekai.sfa.database.Settings\nimport io.nekohasekai.sfa.secure.PrivacyGuard")
+s = vpn_service.read_text()
+assert s.count("val apps = Settings.getEffectivePerAppProxyList()") == 2
+s = s.replace("val apps = Settings.getEffectivePerAppProxyList()", "val apps = PrivacyGuard.effectivePackages(this, Settings.getEffectivePerAppProxyList(), Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE)")
+s = s.replace("if (Settings.allowBypass) {", "if (Settings.allowBypass && !PrivacyGuard.enabled(this)) {")
+start = s.index("            val includePackage = options.includePackage")
+end = s.index("\n        }\n\n        if (options.isHTTPProxyEnabled", start)
+s = s[:start] + '''            val includePackage = options.includePackage
+            val includeNames = mutableSetOf<String>()
+            while (includePackage.hasNext()) includeNames.add(includePackage.next())
+            val excludePackage = options.excludePackage
+            val excludeNames = mutableSetOf<String>()
+            while (excludePackage.hasNext()) excludeNames.add(excludePackage.next())
+            if (PrivacyGuard.enabled(this)) {
+                check(includeNames.isEmpty() || excludeNames.isEmpty()) { "Privacy Guard: conflicting package policy" }
+                if (includeNames.isNotEmpty()) includeNames.addAll(PrivacyGuard.guardedPackages(this))
+                else excludeNames.removeAll(PrivacyGuard.guardedPackages(this))
+            }
+            for (nextPackage in includeNames) {
+                try { builder.addAllowedApplication(nextPackage); appliedAllowed.add(nextPackage) }
+                catch (e: NameNotFoundException) {
+                    if (PrivacyGuard.isGuarded(this, nextPackage)) throw e
+                }
+            }
+            for (nextPackage in excludeNames) {
+                try { builder.addDisallowedApplication(nextPackage); appliedExcluded.add(nextPackage) }
+                catch (_: NameNotFoundException) {}
+            }''' + s[end:]
+s = s.replace("if (options.isHTTPProxyEnabled && Build.VERSION.SDK_INT", "if (!PrivacyGuard.enabled(this) && options.isHTTPProxyEnabled && Build.VERSION.SDK_INT")
+s = s.replace("        if (prepare(this) != null) error(\"android: missing vpn permission\")", "        if (prepare(this) != null) error(\"android: missing vpn permission\")\n        if (PrivacyGuard.enabled(this)) check(options.autoRoute) { \"Privacy Guard requires full TUN routing\" }")
+s = s.replace("    override fun onDestroy() {\n        closeSmartGuard()", "    override fun onDestroy() {\n        PrivacyGuard.pause()\n        closeSmartGuard()")
+vpn_service.write_text(s)
+# The guarded engine is forced into a fresh TUN with no underlying-network
+# fallback. The original signed-updater and subscription files are untouched.
+replace(box_service, "import io.nekohasekai.sfa.secure.SmartGuardPolicy", "import io.nekohasekai.sfa.secure.SmartGuardPolicy\nimport io.nekohasekai.sfa.secure.PrivacyGuard")
+replace(box_service, "    private suspend fun startSecureEngine(content: String, options: OverrideOptions) {\n        val vpn = service as? VPNService", '''    private suspend fun startSecureEngine(content: String, options: OverrideOptions) {
+        val vpn = service as? VPNService
+        val privacy = PrivacyGuard.enabled(service)
+        PrivacyGuard.pause()
+        if (privacy) {
+            require(vpn != null) { "Privacy Guard requires VPN service" }
+            vpn.establishSmartGuard()
+            PrivacyGuard.prepare(service)
+            require(!Settings.autoRedirect) { "Privacy Guard: Auto Redirect is incompatible" }
+            PrivacyGuard.validateProfile(content)
+        } else PrivacyGuard.clear()''')
+replace(box_service, '''        val switchingGuard = vpn != null && previous != null &&
+            (directMode || (plan != null && endpoint != null)) &&
+            SmartGuardPolicy.mode(service) == GuardMode.SMART
+        if (switchingGuard) vpn!!.establishSmartGuard()''', '''        val switchingGuard = privacy || (vpn != null && previous != null &&
+            (directMode || (plan != null && endpoint != null)) &&
+            SmartGuardPolicy.mode(service) == GuardMode.SMART)
+        if (switchingGuard && !privacy) vpn!!.establishSmartGuard()''')
+replace(box_service, "            if (plan != null && endpoint != null && vpn != null) {", '''            if (privacy && previous != null) commandServer.closeService()
+            if (plan != null && endpoint != null && vpn != null) {''')
+replace(box_service, '''                commandServer.startOrReloadService(io.nekohasekai.sfa.secure.QuickRouting.runtimeProfile(content), options)''', '''                val runtime = io.nekohasekai.sfa.secure.QuickRouting.runtimeProfile(content)
+                commandServer.startOrReloadService(if (privacy) PrivacyGuard.compatibleProfile(runtime) else runtime, options)''')
+replace(box_service, '''            check(!vpnRevoked) { "VPN permission revoked" }
+            // The replacement is established;''', '''            check(!vpnRevoked) { "VPN permission revoked" }
+            if (privacy) PrivacyGuard.verifyGate(if (directMode) "AmneziaWG / Native Direct" else "sing-box / gVisor", if (directMode) plan?.ipv6 == true else true)
+            // The replacement is established;''')
+s = box_service.read_text()
+assert s.count("        engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()") == 2
+s = s.replace("engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()", "PrivacyGuard.activate()\n            engineGeneration = android.os.SystemClock.elapsedRealtimeNanos()")
+# Normalize indentation in the reload path.
+s = s.replace("        PrivacyGuard.activate()\n            engineGeneration", "        PrivacyGuard.activate()\n        engineGeneration")
+# The first start is in a try block with 12-space indentation.
+s = s.replace("            PrivacyGuard.activate()\n        engineGeneration", "            PrivacyGuard.activate()\n            engineGeneration")
+s = s.replace("        if (!force && vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART)", "        PrivacyGuard.pause()\n        if (!force && vpn != null && (SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service)))")
+s = s.replace("        if (!vpnRevoked && vpn != null && SmartGuardPolicy.mode(service) == GuardMode.SMART)", "        PrivacyGuard.pause()\n        if (!vpnRevoked && vpn != null && (SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service)))")
+s = s.replace("    private fun closeService() {\n        runCatching", "    private fun closeService() {\n        PrivacyGuard.pause()\n        runCatching")
+s = s.replace("    override fun serviceStop() {\n        loadedProfileId", "    override fun serviceStop() {\n        PrivacyGuard.pause()\n        loadedProfileId")
+s = s.replace("    internal fun onRevoke() {\n        vpnRevoked", "    internal fun onRevoke() {\n        PrivacyGuard.pause()\n        vpnRevoked")
+s = s.replace("    internal fun onDestroy() {\n        idleModeUpdates", "    internal fun onDestroy() {\n        PrivacyGuard.pause()\n        idleModeUpdates")
+s = s.replace("        loadedProfileId = -1L\n        withContext(Dispatchers.Main) {\n            status.value = Status.Starting", "        PrivacyGuard.pause()\n        loadedProfileId = -1L\n        withContext(Dispatchers.Main) {\n            status.value = Status.Starting")
+box_service.write_text(s)

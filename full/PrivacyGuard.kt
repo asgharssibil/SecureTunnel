@@ -1,0 +1,261 @@
+package io.nekohasekai.sfa.secure
+
+import android.app.KeyguardManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.InetAddresses
+import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.SecurePrivacyClassifier
+import org.json.JSONObject
+import org.json.JSONArray
+import java.net.InetSocketAddress
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+data class PrivacyRule(val pkg:String,val foreground:Boolean=true,val screenOff:Boolean=true,val location:Boolean=true)
+
+object PrivacyGuard {
+    private const val UNKNOWN=-1
+    private const val BLOCKED=-2
+    private const val OTHER=-3
+    private const val LEASE_MS=550L
+    private fun prefs(c:Context)=c.getSharedPreferences("app_privacy_guard_v1",Context.MODE_PRIVATE)
+    fun rules(c:Context):List<PrivacyRule> {
+        val p=prefs(c)
+        return p.getStringSet("selected",emptySet()).orEmpty().toSet().sorted().map{
+            PrivacyRule(it,p.getBoolean("fg:"+it,true),p.getBoolean("screen:"+it,true),p.getBoolean("location:"+it,true))
+        }
+    }
+    fun enabled(c:Context)=rules(c).isNotEmpty()
+    fun save(c:Context,rules:List<PrivacyRule>):Boolean{
+        val e=prefs(c).edit().clear().putStringSet("selected",rules.map{it.pkg}.toSet())
+        for(r in rules){e.putBoolean("fg:"+r.pkg,r.foreground);e.putBoolean("screen:"+r.pkg,r.screenOff);e.putBoolean("location:"+r.pkg,r.location)}
+        return e.commit()
+    }
+    private fun uid(c:Context,pkg:String):Int?=runCatching{
+        @Suppress("DEPRECATION")
+        c.packageManager.getApplicationInfo(pkg,0).uid
+    }.getOrNull()
+    fun selectable(c:Context,pkg:String,uid:Int):Boolean=pkg!=c.packageName&&uid!=Process.myUid()&&uid%100000>=10000
+    fun guardedPackages(c:Context):Set<String>{
+        val result=mutableSetOf<String>()
+        for(r in rules(c)){
+            result.add(r.pkg)
+            uid(c,r.pkg)?.let{u->result.addAll(c.packageManager.getPackagesForUid(u).orEmpty())}
+        }
+        return result-c.packageName
+    }
+    fun isGuarded(c:Context,pkg:String)=pkg in guardedPackages(c)
+    fun effectivePackages(c:Context,apps:Set<String>,include:Boolean):Set<String>{
+        val protected=guardedPackages(c)
+        return if(include)apps+protected else apps-protected
+    }
+
+    private data class Focus(val pkg:String?,val until:Long,val connected:Boolean)
+    @Volatile private var focus=Focus(null,0,false)
+    private data class Session(
+        val context:Context,
+        val byUid:Map<Int,List<PrivacyRule>>,
+        val selected:Set<String>,
+        val generation:Long,
+    ){
+        @Volatile var ready=false
+        @Volatile var engine="Starting"
+        @Volatile var ipv6=false
+        val power=context.getSystemService(PowerManager::class.java)
+        val keyguard=context.getSystemService(KeyguardManager::class.java)
+        val connectivity=context.getSystemService(ConnectivityManager::class.java)
+    }
+    @Volatile private var session:Session?=null
+    private data class Diagnostic(
+        val exitWall:AtomicLong=AtomicLong(),
+        val exitElapsed:AtomicLong=AtomicLong(),
+        val firstDropWall:AtomicLong=AtomicLong(),
+        val delay:AtomicLong=AtomicLong(-1),
+        val drops:AtomicLong=AtomicLong(),
+    )
+    private val diagnostics=ConcurrentHashMap<Int,Diagnostic>()
+    private fun diag(uid:Int)=diagnostics.computeIfAbsent(uid){Diagnostic()}
+    private fun observeExit(pkg:String?){
+        val s=session?:return
+        if(pkg==null)return
+        val now=SystemClock.elapsedRealtime()
+        for((u,rs) in s.byUid)if(rs.any{it.pkg==pkg&&it.foreground}){
+            val d=diag(u)
+            d.exitWall.set(System.currentTimeMillis())
+            d.exitElapsed.set(now);d.firstDropWall.set(0);d.delay.set(-1)
+        }
+    }
+    // A window event invalidates the old lease before reading a new focus.
+    // No activity text, UI tree content, usage history or location is recorded.
+    fun invalidateFocus(connected:Boolean){
+        val old=focus
+        focus=Focus(old.pkg,0,connected)
+        if(!connected){observeExit(old.pkg);focus=Focus(null,0,false)}
+    }
+    fun focusedWindow(pkg:String?,connected:Boolean){
+        val old=focus
+        if(old.pkg!=pkg)observeExit(old.pkg)
+        focus=Focus(pkg,if(pkg!=null&&connected)SystemClock.elapsedRealtime()+LEASE_MS else 0,connected)
+    }
+    fun detectorConnected()=focus.connected
+    fun needsDetector(c:Context)=rules(c).any{it.foreground}
+    fun detectorActive()=session?.byUid?.values?.any{rs->rs.any{it.foreground}}==true
+    private fun screenOkay(s:Session)=runCatching{s.power.isInteractive&&!s.keyguard.isKeyguardLocked}.getOrDefault(false)
+    private fun uidAllowed(s:Session,u:Int):Boolean{
+        if(session!==s||!s.ready)return false
+        val rs=s.byUid[u]?:return false
+        if(rs.any{it.screenOff||it.foreground}&&!screenOkay(s))return false
+        val fg=rs.filter{it.foreground}
+        if(fg.isEmpty())return true
+        val f=focus
+        return f.connected&&f.until>SystemClock.elapsedRealtime()&&fg.any{it.pkg==f.pkg}
+    }
+    private fun drop(uid:Int){
+        val d=diag(uid);d.drops.incrementAndGet()
+        val exit=d.exitElapsed.get()
+        if(exit>0&&d.firstDropWall.compareAndSet(0,System.currentTimeMillis())){
+            d.delay.set((SystemClock.elapsedRealtime()-exit).coerceAtLeast(0))
+        }
+    }
+    fun pause(){session?.ready=false}
+    fun clear(){
+        pause();session=null
+        Libbox.securePrivacySetClassifier(null)
+    }
+    fun prepare(c:Context){
+        pause()
+        val app=c.applicationContext
+        val rs=rules(app)
+        if(rs.isEmpty()){clear();return}
+        val groups=rs.groupBy{r->
+            val u=uid(app,r.pkg)?:error("Privacy Guard: selected application unavailable; review settings")
+            require(selectable(app,r.pkg,u)){"Privacy Guard: selected UID cannot be isolated"}
+            u
+        }
+        diagnostics.clear()
+        val s=Session(app,groups,rs.map{it.pkg}.toSet(),SystemClock.elapsedRealtimeNanos())
+        session=s
+        Libbox.securePrivacySetClassifier(object:SecurePrivacyClassifier{
+            override fun classifyFlow(protocol:Int,sourceAddress:String,sourcePort:Int,destinationAddress:String,destinationPort:Int):Int{
+                if(session!==s||!s.ready)return UNKNOWN
+                val u=runCatching{
+                    s.connectivity.getConnectionOwnerUid(protocol,
+                        InetSocketAddress(InetAddresses.parseNumericAddress(sourceAddress),sourcePort),
+                        InetSocketAddress(InetAddresses.parseNumericAddress(destinationAddress),destinationPort))
+                }.getOrDefault(-1)
+                if(u<0)return UNKNOWN
+                if(u in s.byUid){
+                    // Detect package/UID reuse instead of trusting an old package mapping.
+                    val owners=runCatching{s.context.packageManager.getPackagesForUid(u)?.toSet()}.getOrNull()?:return UNKNOWN
+                    if(s.byUid.getValue(u).none{it.pkg in owners})return UNKNOWN
+                    if(uidAllowed(s,u))return u
+                    drop(u);return BLOCKED
+                }
+                // Shared/system DNS and delegated system sockets cannot be
+                // attributed to a selected application. Fail closed while any
+                // selected UID is blocked; this can interrupt other apps' DNS.
+                if(u%100000<10000)return if(s.byUid.keys.all{uidAllowed(s,it)})OTHER else UNKNOWN
+                val owners=runCatching{s.context.packageManager.getPackagesForUid(u)?.toSet()}.getOrNull()?:return UNKNOWN
+                if(owners.any{it in s.selected})return BLOCKED // changed UID: reconnect needed
+                return OTHER
+            }
+            override fun allowGuardedUid(uid:Int):Boolean=uidAllowed(s,uid)
+        })
+    }
+    fun stats():JSONObject=runCatching{JSONObject(Libbox.securePrivacyStats())}.getOrDefault(JSONObject())
+    fun verifyGate(engine:String,ipv6:Boolean){
+        val s=session?:return
+        require(stats().optLong("active_filters",0)>0){"Privacy Guard: packet gate not attached"}
+        s.engine=engine;s.ipv6=ipv6
+    }
+    fun activate(){
+        val s=session?:return
+        require(stats().optLong("active_filters",0)>0){"Privacy Guard: packet gate unavailable"}
+        s.ready=true
+    }
+    fun isReady()=session?.ready==true&&stats().optLong("active_filters",0)>0
+    fun appStatus(c:Context,r:PrivacyRule,route:Int,vpn:Boolean):String {
+        val s=session
+        if(!vpn)return "VPN Disconnected"
+        if(s==null||!isReady()||route!=1)return "Protection Unavailable"
+        val u=uid(c,r.pkg)?:return "Protection Unavailable"
+        if(u !in s.byUid)return "Protection Unavailable"
+        if((r.foreground||r.screenOff)&&!screenOkay(s))return "Screen Locked · Internet Blocked"
+        if(r.foreground&&!focus.connected)return "Permission Required · Internet Blocked"
+        if(r.foreground&&focus.until<=SystemClock.elapsedRealtime())return "Foreground unconfirmed · Internet Blocked"
+        return if(uidAllowed(s,u))"Internet Allowed · policy" else "App in Background · Internet Blocked"
+    }
+    fun diagnostics(c:Context,pkg:String):List<Pair<String,String>>{
+        val s=session
+        val d=uid(c,pkg)?.let{diagnostics[it]}
+        fun date(v:Long)=if(v>0)java.text.DateFormat.getDateTimeInstance().format(java.util.Date(v))else "Not observed"
+        return listOf(
+            "Last observed foreground exit" to date(d?.exitWall?.get()?:0),
+            "First denied packet after exit" to date(d?.firstDropWall?.get()?:0),
+            "Observed exit → first denied packet" to (d?.delay?.get()?.takeIf{it>=0}?.let{"$it ms"}?:"Not measured"),
+            "Known selected-UID deny decisions" to (d?.drops?.get()?.toString()?:"0"),
+            "Engine" to (s?.engine?:"Not active"),
+            "IPv4" to (if(s?.ready==true)"Captured · connectivity not tested" else "Not confirmed"),
+            "IPv6" to (if(s?.ready==true){if(s.ipv6)"Captured · connectivity not tested" else "Not enabled by native profile"}else "Not confirmed"),
+        )
+    }
+
+    // Only the known full-tunnel generated structure is accepted with this
+    // mode. No arbitrary direct route, route exclusion, HTTP inbound, bypass
+    // action, externally bound socket, or automatic fallback is allowed.
+    fun validateProfile(raw:String){
+        val root=JSONObject(raw)
+        fun keys(j:JSONObject,allowed:Set<String>)=j.keys().asSequence().all{it in allowed}
+        fun objects(a:JSONArray)=(0 until a.length()).map{a.getJSONObject(it)}
+        fun strings(a:JSONArray)=(0 until a.length()).map{a.getString(it)}
+        require(keys(root,setOf("log","dns","inbounds","outbounds","endpoints","route"))){"Privacy Guard: custom profile not supported"}
+        val ins=objects(root.getJSONArray("inbounds"))
+        require(ins.size==1)
+        val tun=ins.single()
+        require(tun.optString("type")=="tun"&&tun.optString("tag")=="tun-in"&&tun.optBoolean("auto_route")&&tun.optBoolean("strict_route"))
+        require(keys(tun,setOf("type","tag","address","auto_route","strict_route","stack")))
+        val addresses=strings(tun.getJSONArray("address"))
+        require(addresses.any{!it.substringBefore('/').contains(':')}&&addresses.any{it.substringBefore('/').contains(':')})
+        val out=objects(root.getJSONArray("outbounds"))
+        val endpoints=objects(root.optJSONArray("endpoints")?:JSONArray())
+        val all=out+endpoints
+        require(all.map{it.getString("tag")}.toSet().size==all.size)
+        val groups=setOf("Select server","Auto • Best server","Balance • Round robin")
+        val nodes=all.filter{it.getString("tag") !in groups}
+        val tags=nodes.map{it.getString("tag")}.toSet()
+        require(tags.isNotEmpty())
+        for(n in nodes){
+            require(n.optString("type") in setOf("vless","vmess","trojan","shadowsocks","hysteria2","wireguard"))
+            require(!n.optBoolean("system")&&!n.has("detour")&&!n.has("bind_interface")&&!n.has("routing_mark"))
+        }
+        for(g in groups){
+            val obj=out.single{it.getString("tag")==g}
+            val members=strings(obj.getJSONArray("outbounds"))
+            require(members.isNotEmpty()&&members.toSet().size==members.size)
+            if(g=="Select server"){
+                require(obj.optString("type")=="selector"&&members.toSet()==tags+(groups-g))
+                require(obj.optString("default") in members)
+            }else require(obj.optString("type")=="urltest"&&members.toSet()==tags)
+        }
+        val route=root.getJSONObject("route")
+        require(keys(route,setOf("auto_detect_interface","default_domain_resolver","rules","final"))&&route.optBoolean("auto_detect_interface")&&route.optString("final")=="Select server"&&route.optString("default_domain_resolver")=="bootstrap")
+        val rules=objects(route.getJSONArray("rules"))
+        require(rules.size==2&&rules[0].length()==1&&rules[0].optString("action")=="sniff"&&rules[1].length()==2&&rules[1].optString("protocol")=="dns"&&rules[1].optString("action")=="hijack-dns")
+        val dns=root.getJSONObject("dns")
+        require(keys(dns,setOf("servers","final","strategy"))&&dns.optString("final")=="remote")
+        val servers=objects(dns.getJSONArray("servers"))
+        require(servers.size>=2&&servers.first().optString("type")=="local"&&servers.first().optString("tag")=="bootstrap"&&servers.first().length()==2)
+        require(servers.drop(1).all{it.optString("type") in setOf("https","udp")&&it.optString("detour")=="Select server"})
+    }
+    fun compatibleProfile(raw:String):String{
+        val root=JSONObject(raw)
+        val tun=root.getJSONArray("inbounds").getJSONObject(0)
+        tun.put("stack","gvisor")
+        return root.toString()
+    }
+}
