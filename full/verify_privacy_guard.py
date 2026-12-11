@@ -45,3 +45,12 @@ assert 'check(save(c,existing.filterNot{it.pkg in removedNames}))' in guard
 assert box.index('PrivacyGuard.reconcileUninstalled(service)') < box.index('val privacy = PrivacyGuard.enabled(service)')
 assert 'selected application unavailable; review settings' in guard
 print("Uninstalled-app reconciliation and fail-closed source checks passed")
+assert 'PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)' in ui
+assert 'pm.getInstalledApplications(0)' in ui
+assert 'guardSearchKey' in ui
+assert 'mutableStateOf(false)' in ui and 'var showAll' in ui
+assert ui.index('label={Text("Search installed apps")}') < ui.index('LazyColumn(Modifier.weight(1f)')
+assert 'if(!loading&&!failed&&shown.isEmpty())' in ui
+assert 'enabled=changed&&stopped&&!busy&&!loading&&!failed' in ui
+assert 'val editable=Build.VERSION.SDK_INT>=29&&stopped' in ui
+print("Guard app picker: enumeration, search, visibility, refresh and disconnected-save constraints verified")

@@ -3,6 +3,9 @@ package io.nekohasekai.sfa.secure
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.ApplicationInfo
+import io.nekohasekai.sfa.vendor.PackageQueryManager
+import kotlinx.coroutines.CancellationException
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Bundle
@@ -28,7 +31,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-private data class GuardApp(val pkg:String,val label:String,val uid:Int)
+private data class GuardApp(val pkg:String,val label:String,val uid:Int,val ordinary:Boolean,val internet:Boolean,val enabled:Boolean)
+private fun guardSearchKey(s:String)=s.lowercase(java.util.Locale.ROOT).replace('ي','ی').replace('ى','ی').replace('ك','ک').replace(Regex("[\\s\\p{M}\\u200C\\u200D_-]+"),"")
 class PrivacyGuardActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
@@ -62,6 +66,10 @@ class PrivacyGuardActivity:ComponentActivity(){
         var onlySelected by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
         var loading by remember{mutableStateOf(true)}
+        var failed by remember{mutableStateOf(false)}
+        var refreshApps by remember{mutableIntStateOf(0)}
+        var showAll by remember{mutableStateOf(false)}
+        var showSetup by remember{mutableStateOf(false)}
         var confirm by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var vpnStatus by remember{mutableStateOf<Int?>(null)}
@@ -70,13 +78,36 @@ class PrivacyGuardActivity:ComponentActivity(){
         var detector by remember{mutableStateOf(false)}
         var tick by remember{mutableIntStateOf(0)}
         var diagnostics by remember{mutableStateOf(false)}
-        var showGuide by remember{mutableStateOf(saved.isEmpty())}
-        LaunchedEffect(Unit){
-            apps=withContext(Dispatchers.IO){
-                @Suppress("DEPRECATION")
-                packageManager.getInstalledApplications(0).map{a->GuardApp(a.packageName,runCatching{packageManager.getApplicationLabel(a).toString()}.getOrDefault(a.packageName),a.uid)}.distinctBy{it.pkg}.sortedBy{it.label.lowercase()}
+        var showGuide by remember{mutableStateOf(false)}
+        val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
+        DisposableEffect(owner){
+            val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+                if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)refreshApps++
             }
-            loading=false
+            owner.lifecycle.addObserver(observer)
+            onDispose{owner.lifecycle.removeObserver(observer)}
+        }
+        LaunchedEffect(refreshApps){
+            loading=true;failed=false
+            try{
+                apps=withContext(Dispatchers.IO){
+                    // Match Split Tunneling's package enumeration, not only
+                    // getInstalledApplications. Include direct PM results too.
+                    val pm=packageManager
+                    val packages=PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
+                    val infos=packages.mapNotNull{it.applicationInfo}.associateBy{it.packageName}.toMutableMap()
+                    @Suppress("DEPRECATION")
+                    pm.getInstalledApplications(0).forEach{infos.putIfAbsent(it.packageName,it)}
+                    infos.values.filter{it.packageName!=packageName}.map{a->
+                        val launchable=runCatching{pm.getLaunchIntentForPackage(a.packageName)!=null}.getOrDefault(false)
+                        val ordinary=a.flags and ApplicationInfo.FLAG_SYSTEM==0||launchable
+                        GuardApp(a.packageName,runCatching{pm.getApplicationLabel(a).toString()}.getOrDefault(a.packageName),a.uid,ordinary,
+                            pm.checkPermission(Manifest.permission.INTERNET,a.packageName)==PackageManager.PERMISSION_GRANTED,a.enabled)
+                    }.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER){it.label})
+                }
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){failed=true}
+            finally{loading=false}
         }
         LaunchedEffect(saved){
             while(true){
@@ -90,7 +121,16 @@ class PrivacyGuardActivity:ComponentActivity(){
         val vpn=vpnStatus==Status.Started.ordinal
         val stopped=(vpnStatus==null||vpnStatus==Status.Stopped.ordinal)&&!(flags>=0&&flags and 4!=0)
         val changed=saved!=draft
-        val shown=apps.filter{(!onlySelected||draft.any{r->r.pkg==it.pkg})&&(query.isBlank()||it.label.contains(query,true)||it.pkg.contains(query,true))}
+        val selected=draft.map{it.pkg}.toSet()
+        val shown=remember(apps,query,showAll,onlySelected,selected){
+            val key=guardSearchKey(query)
+            apps.filter{a->
+                val chosen=a.pkg in selected
+                val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
+                (!onlySelected||chosen)&&(chosen||showAll||(eligible&&a.internet&&a.enabled&&(a.ordinary||key.isNotBlank())))&&
+                    (key.isBlank()||guardSearchKey(a.label).contains(key)||guardSearchKey(a.pkg).contains(key))
+            }.sortedWith(compareByDescending<GuardApp>{it.pkg in selected}.thenByDescending{it.ordinary}.thenBy(String.CASE_INSENSITIVE_ORDER){it.label})
+        }
         fun change(rule:PrivacyRule){draft=(draft.filterNot{it.pkg==rule.pkg}+rule).sortedBy{it.pkg}}
         fun apply(){
             busy=true;message=""
@@ -112,10 +152,36 @@ class PrivacyGuardActivity:ComponentActivity(){
         }
         Scaffold(topBar={TopAppBar(title={Text("App Privacy Guard")},navigationIcon={TextButton(onClick={finish()}){Text("Back")}})}){pad->
             Column(Modifier.fillMaxSize().padding(pad).padding(horizontal=14.dp)){
-                LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=12.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+                // Keep search and result controls visible above the scrolling app list.
+                OutlinedTextField(query,{query=it},label={Text("Search installed apps")},singleLine=true,modifier=Modifier.fillMaxWidth())
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text("${draft.size} selected · ${shown.size} shown",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                    TextButton(onClick={refreshApps++},enabled=!loading){Text("Refresh")}
+                    TextButton(onClick={showAll=!showAll}){Text(if(showAll)"Hide system" else "Show all")}
+                }
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    Text(if(onlySelected)"Selected apps" else "Installed apps",Modifier.weight(1f),fontWeight=FontWeight.Medium)
+                    Text("Selected only",style=MaterialTheme.typography.bodySmall);Switch(onlySelected,{onlySelected=it})
+                }
+                if(!stopped){
+                    Text(if(flags>=0&&flags and 4!=0)"Local guard active. Release it to edit selections." else "VPN active or changing state. Disconnect to edit selections.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        if(vpn)TextButton(onClick={finish()}){Text("Back to VPN")}
+                        if(flags>=0&&flags and 4!=0)TextButton(onClick={finish()}){Text("Back to release local guard")}
+                    }
+                }
+                if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+                if(failed)Text("App list could not be refreshed. Tap Refresh.",color=MaterialTheme.colorScheme.error)
+                LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     item{
                         ElevatedCard(Modifier.fillMaxWidth()){
-                            Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                            Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
+                                Row(verticalAlignment=Alignment.CenterVertically){
+                                    Text(if(detector)"Foreground detector connected" else "Foreground detector permission required",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                    TextButton(onClick={showSetup=!showSetup}){Text(if(showSetup)"Hide" else "Setup")}
+                                }
+                                if(flags<0||flags and 2==0)Text("System lockdown not confirmed",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                                if(showSetup){
                                 Text("Foreground-only Internet",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                                 Text("Selected apps are forced into the current VPN. Only the focused application can send and receive attributable traffic; Recents, the notification shade and unknown windows block access. Guarded UID packets are dropped in both directions. No root.")
                                 Text(if(detector)"Foreground detector connected" else "Permission Required · foreground detector unavailable",fontWeight=FontWeight.Medium)
@@ -126,6 +192,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 Text("Strict filtering can also interrupt unidentifiable traffic, shared system DNS, fragments and other non-TCP/UDP packets. Android cannot attribute all delegated requests or guarantee selective lockdown. Only supported full-tunnel profiles can be used in Guard mode. Device security tests are still required.",style=MaterialTheme.typography.bodySmall)
                                 if(Build.VERSION.SDK_INT<29)Text("Protection Unavailable · requires Android 10 or later",color=MaterialTheme.colorScheme.error)
                                 if(!stopped)Text("Selection changes require a disconnected VPN and released local guard.",color=MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -163,22 +230,21 @@ class PrivacyGuardActivity:ComponentActivity(){
                             }
                         }
                     }
-                    item{
-                        OutlinedTextField(query,{query=it},label={Text("Search installed apps")},singleLine=true,modifier=Modifier.fillMaxWidth())
-                        Row(verticalAlignment=Alignment.CenterVertically){Text("${draft.size} selected",Modifier.weight(1f));Text("Selected only");Switch(onlySelected,{onlySelected=it})}
-                        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(!loading&&!failed&&shown.isEmpty())item{
+                        Text("No matching apps. Clear search, turn off Selected only, or tap Show all.",style=MaterialTheme.typography.bodyMedium,modifier=Modifier.padding(12.dp))
                     }
                     items(shown,key={it.pkg}){a->
                         val rule=draft.firstOrNull{it.pkg==a.pkg}
                         val old=saved.firstOrNull{it.pkg==a.pkg}
-                        val editable=Build.VERSION.SDK_INT>=29&&stopped&&!busy&&PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
+                        val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)&&a.internet&&a.enabled
+                        val editable=Build.VERSION.SDK_INT>=29&&stopped&&!busy&&!loading&&!failed&&(eligible||rule!=null)
                         ElevatedCard(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
                                 Row(verticalAlignment=Alignment.CenterVertically){
                                     Column(Modifier.weight(1f)){Text(a.label,fontWeight=FontWeight.SemiBold);Text(a.pkg,style=MaterialTheme.typography.bodySmall)}
                                     Switch(rule!=null,{on->if(on)change(PrivacyRule(a.pkg))else draft=draft.filterNot{it.pkg==a.pkg}},enabled=editable)
                                 }
-                                if(!PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid))Text("System or SecureTunnel UID cannot be selected.",style=MaterialTheme.typography.bodySmall)
+                                if(!eligible)Text("System UID, disabled app, or no Internet permission.",style=MaterialTheme.typography.bodySmall)
                                 if(rule!=null){
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Foreground-only Internet",Modifier.weight(1f));Switch(rule.foreground,{change(rule.copy(foreground=it))},enabled=editable)}
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Block Internet When Screen Is Off",Modifier.weight(1f));Switch(rule.screenOff||rule.foreground,{change(rule.copy(screenOff=it))},enabled=editable&&!rule.foreground)}
@@ -198,7 +264,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                         }
                     }
                     val missing=draft.filter{r->apps.none{it.pkg==r.pkg}}
-                    if(!loading)items(missing,key={ "missing:"+it.pkg }){r->
+                    if(!loading&&!failed)items(missing,key={ "missing:"+it.pkg }){r->
                         ElevatedCard(Modifier.fillMaxWidth()){
                             Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){Text(r.pkg+" · unavailable",Modifier.weight(1f));TextButton(enabled=stopped&&!busy,onClick={draft=draft.filterNot{it.pkg==r.pkg}}){Text("Remove")}}
                         }
@@ -224,7 +290,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                     }
                 }
                 if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
-                Button(onClick={confirm=true},enabled=changed&&stopped&&!busy&&!loading,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text("Save guard settings")}
+                Button(onClick={confirm=true},enabled=changed&&stopped&&!busy&&!loading&&!failed,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text("Save guard settings")}
             }
         }
         if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. Save and connect to activate.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
