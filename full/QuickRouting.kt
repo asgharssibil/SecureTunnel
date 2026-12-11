@@ -130,6 +130,8 @@ object QuickRouting {
         }?:emptyMap()
     suspend fun savePausedPrivacyRules(c:Context,rules:List<PrivacyRule>):String? =
         service(c){it.savePausedPrivacyRules(PrivacyGuard.encodeRules(rules))}
+    suspend fun saveActivePrivacyRules(c:Context,profile:Long,rules:List<PrivacyRule>):String? =
+        service(c){it.saveActivePrivacyRules(profile,PrivacyGuard.encodeRules(rules))}
     suspend fun protection(c:Context):Int=service(c){it.protectionFlags}?:-1
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}

@@ -65,3 +65,16 @@ assert 'if (include) existing + additionalGuardPackages else existing - addition
 assert 'if (name in additionalGuardPackages) throw e' in vpn
 assert 'decodeInstalledRules' in guard
 print("Paused Guard selection transaction and keep-protection wiring verified; device tests required")
+# A live edit is separate from the paused transaction and cannot release the guard.
+live=box.split('private suspend fun saveActivePrivacyRules(expectedProfileId:',1)[1].split('private suspend fun savePausedPrivacyRules(',1)[0]
+assert 'engineLock.withLock' in live
+assert live.index('PrivacyGuard.validateProfile(content)') < live.index('vpn.establishSmartGuard(fullCapture = true)') < live.index('PrivacyGuard.save(service, next)') < live.index('serviceReloadLocked(expectedProfileId, content)')
+assert 'PrivacyGuard.isReady()' in live and 'vpn.appliedRoute(it) == 1' in live
+assert 'closeSmartGuard()' not in live
+assert 'fullCapture = privacyEditInProgress' in box
+assert 'if (!fullCapture && Settings.perAppProxyEnabled)' in vpn
+assert 'check(fileDescriptor != null && fileDescriptor !== previous)' in box
+assert 'val canEdit=(stopped||vpn)' in ui
+assert 'QuickRouting.saveActivePrivacyRules(this@PrivacyGuardActivity,profile,requested)' in ui
+assert 'Saved and applied to the active VPN.' in ui
+print("Connected Guard edit: preflight, full drop transition, persisted policy, fresh TUN, verified result and fail-closed recovery wiring checked")

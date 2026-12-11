@@ -13,6 +13,8 @@ import android.os.Build
 import androidx.core.location.LocationManagerCompat
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import kotlinx.coroutines.NonCancellable
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -121,7 +123,8 @@ class PrivacyGuardActivity:ComponentActivity(){
         val vpn=vpnStatus==Status.Started.ordinal
         val paused=vpnStatus==Status.Stopped.ordinal&&flags>=0&&flags and 4!=0
         val stopped=vpnStatus==null||vpnStatus==Status.Stopped.ordinal
-        val canEdit=stopped&&!busy&&!loading&&!failed
+        val canEdit=(stopped||vpn)&&!busy&&!loading&&!failed
+        BackHandler(enabled=busy){ /* The service owns the in-flight transaction. */ }
         val changed=saved!=draft
         val selected=draft.map{it.pkg}.toSet()
         val shown=remember(apps,query,showAll,onlySelected,selected){
@@ -139,11 +142,30 @@ class PrivacyGuardActivity:ComponentActivity(){
             scope.launch{
                 try{
                     QuickRouting.lock.withLock{
+                      withContext(NonCancellable){
                         val status=QuickRouting.serviceStatus(this@PrivacyGuardActivity)
                         val protection=QuickRouting.protection(this@PrivacyGuardActivity)
+                        if(status==Status.Started.ordinal){
+                            val profile=QuickRouting.activeProfile(this@PrivacyGuardActivity)
+                            if(profile<0L){
+                                message="Active VPN profile could not be confirmed. Retry."
+                                return@withContext
+                            }
+                            val requested=draft
+                            val result=QuickRouting.saveActivePrivacyRules(this@PrivacyGuardActivity,profile,requested)
+                            // A failed reload can leave the requested rules saved
+                            // while the network is safely paused. Never claim active.
+                            saved=PrivacyGuard.rules(this@PrivacyGuardActivity)
+                            if(saved==requested)draft=saved
+                            message=if(result=="OK"&&saved==requested)
+                                "Saved and applied to the active VPN."
+                            else if(result=="OK")"Saved rules changed; review the list and retry."
+                            else result?:"VPN service did not confirm the change. Review the saved rules and connection."
+                            return@withContext
+                        }
                         if(status!=null&&status!=Status.Stopped.ordinal){
-                            message="Disconnect VPN before applying changes. Smart Kill Switch can remain enabled."
-                            return@withLock
+                            message="VPN is changing state. Retry when connected or disconnected."
+                            return@withContext
                         }
                         if(protection>=0&&protection and 4!=0){
                             val result=QuickRouting.savePausedPrivacyRules(this@PrivacyGuardActivity,draft)
@@ -151,20 +173,21 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 saved=draft
                                 message="Saved with local guard active. Reconnect to activate foreground filtering. Removed apps may remain blocked until reconnect."
                             }else message=result?:"Local guard could not be reached. No protection change confirmed."
-                            return@withLock
+                            return@withContext
                         }
                         if(status!=null&&protection<0){
                             message="VPN protection state is unknown. Refresh and retry."
-                            return@withLock
+                            return@withContext
                         }
                         val ok=withContext(Dispatchers.IO){PrivacyGuard.save(this@PrivacyGuardActivity,draft)}
                         if(ok){saved=draft;message="Saved. Connect SecureTunnel to activate the packet gate."}
                         else message="Could not save settings."
+                      }
                     }
                 }finally{busy=false}
             }
         }
-        Scaffold(topBar={TopAppBar(title={Text("App Privacy Guard")},navigationIcon={TextButton(onClick={finish()}){Text("Back")}})}){pad->
+        Scaffold(topBar={TopAppBar(title={Text("App Privacy Guard")},navigationIcon={TextButton(enabled=!busy,onClick={finish()}){Text("Back")}})}){pad->
             Column(Modifier.fillMaxSize().padding(pad).padding(horizontal=14.dp)){
                 // Keep search and result controls visible above the scrolling app list.
                 OutlinedTextField(query,{query=it},label={Text("Search installed apps")},singleLine=true,modifier=Modifier.fillMaxWidth())
@@ -179,10 +202,12 @@ class PrivacyGuardActivity:ComponentActivity(){
                 }
                 if(paused){
                     Text("Local guard active · selections can be saved without releasing protection.",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
+                }else if(vpn){
+                    Text("VPN connected · Save applies changes with a protected tunnel reload.",color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
                 }else if(!stopped){
-                    Text("Disconnect VPN to apply changes. Keep Smart Kill Switch enabled.",color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
-                    if(vpn)TextButton(onClick={finish()}){Text("Back to VPN")}
+                    Text("VPN is changing state. Wait for a stable connection.",color=MaterialTheme.colorScheme.onSurfaceVariant,style=MaterialTheme.typography.bodySmall)
                 }
+                if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(failed)Text("App list could not be refreshed. Tap Refresh.",color=MaterialTheme.colorScheme.error)
                 LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -204,7 +229,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_VPN_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Always-on VPN / Lockdown")}
                                 Text("Strict filtering can also interrupt unidentifiable traffic, shared system DNS, fragments and other non-TCP/UDP packets. Android cannot attribute all delegated requests or guarantee selective lockdown. Only supported full-tunnel profiles can be used in Guard mode. Device security tests are still required.",style=MaterialTheme.typography.bodySmall)
                                 if(Build.VERSION.SDK_INT<29)Text("Protection Unavailable · requires Android 10 or later",color=MaterialTheme.colorScheme.error)
-                                if(!stopped)Text("Disconnect the VPN server to edit selections. Local guard can remain active.",color=MaterialTheme.colorScheme.error)
+                                if(!stopped&&!vpn)Text("VPN state is changing. Wait before saving.",color=MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
@@ -226,7 +251,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                     OutlinedButton(onClick={appSettings(packageName)},modifier=Modifier.fillMaxWidth()){Text("Open SecureTunnel app info")}
                                     Text("3. Choose apps and save",fontWeight=FontWeight.SemiBold)
                                     Text("Uninstalled apps are removed from the saved list when a new VPN session is prepared, after Android confirms they are absent. If you reinstall an app, select it again before using it. Other selected apps are retained.",style=MaterialTheme.typography.bodySmall)
-                                    Text("Close sensitive apps first. Disconnect the VPN server, but keep Smart Kill Switch enabled. The local guard can remain active while you select and save apps. Search for an installed app, enable its selection switch, and keep Foreground-only Internet and Block Internet When Screen Is Off enabled. Location Permission Check reports grants; Require VPN Connection is mandatory. Tap Save guard settings, confirm, then connect a supported full-tunnel profile.")
+                                    Text("Keep Smart Kill Switch enabled. You can edit selections while connected, disconnected, or locally guarded. During a connected save, a temporary drop-only VPN may briefly interrupt other apps, including bypass apps. Do not rely on any app until the save and VPN state are confirmed. Search for an installed app, enable its selection switch, and keep Foreground-only Internet and Block Internet When Screen Is Off enabled. Location Permission Check reports grants; Require VPN Connection is mandatory. Tap Save guard settings and confirm. If connected, the active profile reloads automatically; otherwise connect a supported full-tunnel profile.")
                                     Text("4. Check location and VPN lockdown",fontWeight=FontWeight.SemiBold)
                                     Text("Use Open app permission settings to deny Location manually if desired. SecureTunnel cannot revoke another app's location grants. In Android VPN settings, enable Always-on VPN and Block connections without VPN for protection when the VPN service stops. System lockdown may block bypass apps; do not turn it off merely to make a test pass.")
                                     OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_VPN_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Open VPN settings")}
@@ -303,9 +328,9 @@ class PrivacyGuardActivity:ComponentActivity(){
                     }
                 }
                 if(message.isNotBlank())Text(message,color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.bodySmall)
-                Button(onClick={confirm=true},enabled=changed&&canEdit,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text("Save guard settings")}
+                Button(onClick={confirm=true},enabled=changed&&canEdit,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text(if(busy)"Applying…" else "Save guard settings")}
             }
         }
-        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. If the local guard is active, it will remain active during save. Removed apps may stay blocked until reconnect. Save and connect to activate.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
+        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. A connected save briefly blocks all network apps while rebuilding the VPN, including bypass apps. If reload fails, review the connection status before use. If a local guard is active, it remains active; removed apps may stay blocked until reconnect.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
     }
 }

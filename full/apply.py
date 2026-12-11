@@ -1144,3 +1144,152 @@ replace(box_service, "    private fun releasePausedGuard() {", '''    private su
     }
 
     private fun releasePausedGuard() {''')
+
+
+# v0.13.6 — service-owned live Guard edit. Both engines use a new TUN.
+replace(aidl, "String savePausedPrivacyRules(String rulesJson);", "String savePausedPrivacyRules(String rulesJson);\n  String saveActivePrivacyRules(long expectedProfileId, String rulesJson);")
+replace(binder, 'private val savePausedRules: (String) -> String = { "Unavailable" })', 'private val savePausedRules: (String) -> String = { "Unavailable" }, private val saveActiveRules: (Long, String) -> String = { _, _ -> "Unavailable" })')
+replace(binder, "    override fun savePausedPrivacyRules(rulesJson: String): String", "    override fun saveActivePrivacyRules(expectedProfileId: Long, rulesJson: String): String = saveActiveRules(expectedProfileId, rulesJson)\n\n    override fun savePausedPrivacyRules(rulesJson: String): String")
+replace(box_service, '''    }, savePausedRules = { json ->
+        runBlocking(Dispatchers.IO) { savePausedPrivacyRules(json) }
+    })''', '''    }, savePausedRules = { json ->
+        runBlocking(Dispatchers.IO) { savePausedPrivacyRules(json) }
+    }, saveActiveRules = { expected, json ->
+        runBlocking(Dispatchers.IO) { saveActivePrivacyRules(expected, json) }
+    })''')
+replace(box_service, "    @Volatile private var guardPaused = false", "    @Volatile private var guardPaused = false\n    @Volatile private var privacyEditInProgress = false")
+replace(vpn_service, "fun establishSmartGuard(additionalGuardPackages: Set<String> = emptySet())", "fun establishSmartGuard(additionalGuardPackages: Set<String> = emptySet(), fullCapture: Boolean = false)")
+s = vpn_service.read_text()
+start = s.index("    fun establishSmartGuard(")
+end = s.index("    fun closeSmartGuard()",start)
+block = s[start:end]
+assert block.count("if (Settings.perAppProxyEnabled) {")==1
+block=block.replace("if (Settings.perAppProxyEnabled) {","if (!fullCapture && Settings.perAppProxyEnabled) {")
+vpn_service.write_text(s[:start]+block+s[end:])
+# Fail before establishing an include-mode native TUN if a selected package
+# disappears or its UID aliases cannot be added.
+replace(vpn_service, "for (pkg in apps + packageName) try { builder.addAllowedApplication(pkg); allowed.add(pkg) } catch (_: NameNotFoundException) {}", """for (pkg in apps + packageName) try { builder.addAllowedApplication(pkg); allowed.add(pkg) } catch (e: NameNotFoundException) {
+                    if (PrivacyGuard.isGuarded(this, pkg)) throw e
+                }""")
+replace(box_service, "    private suspend fun serviceReloadLocked() {\n        loadedProfileId = -1L\n        val selectedProfileId = Settings.selectedProfile", """    private suspend fun serviceReloadLocked(expectedProfileId: Long = Settings.selectedProfile, preparedContent: String? = null) {
+        loadedProfileId = -1L
+        val selectedProfileId = expectedProfileId
+        check(Settings.selectedProfile == selectedProfileId) { "VPN profile changed" }""")
+s = box_service.read_text()
+start=s.index("    private suspend fun serviceReloadLocked(")
+end=s.index("    override fun getSystemProxyStatus()",start)
+block=s[start:end]
+old="val content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service, io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText()))"
+assert block.count(old)==1
+block=block.replace(old,old.replace("val content = ","val content = preparedContent ?: "))
+box_service.write_text(s[:start]+block+s[end:])
+replace(box_service, "        PrivacyGuard.reconcileUninstalled(service)\n        val privacy = PrivacyGuard.enabled(service)", "        if (!privacyEditInProgress) PrivacyGuard.reconcileUninstalled(service)\n        val privacy = PrivacyGuard.enabled(service)")
+replace(box_service, '''            require(vpn != null) { "Privacy Guard requires VPN service" }
+            vpn.establishSmartGuard()
+            PrivacyGuard.prepare(service)''', '''            require(vpn != null) { "Privacy Guard requires VPN service" }
+            if (!privacyEditInProgress) vpn.establishSmartGuard()
+            else check(vpn.smartGuardHeld) { "Live privacy transition guard unavailable" }
+            PrivacyGuard.prepare(service)''')
+replace(box_service, "val switchingGuard = privacy || (vpn != null", "val switchingGuard = privacyEditInProgress || privacy || (vpn != null")
+replace(box_service, "if (switchingGuard && !privacy) vpn!!.establishSmartGuard()", "if (switchingGuard && !privacy && !privacyEditInProgress) vpn!!.establishSmartGuard()")
+replace(box_service, "if (privacy && previous != null) commandServer.closeService()", "if ((privacy || privacyEditInProgress) && previous != null) commandServer.closeService()")
+replace(box_service, '''            check(!vpnRevoked) { "VPN permission revoked" }
+            if (privacy) PrivacyGuard.verifyGate''', '''            check(!vpnRevoked) { "VPN permission revoked" }
+            if (privacyEditInProgress) {
+                check(fileDescriptor != null && fileDescriptor !== previous) { "New VPN TUN not established" }
+                check(Settings.selectedProfile == loadedEditProfile) { "VPN profile changed during privacy edit" }
+            }
+            if (privacy) {
+                check(vpn != null && PrivacyGuard.guardedPackages(service).all { vpn.appliedRoute(it) == 1 }) { "Guarded app route not confirmed" }
+            }
+            if (privacy) PrivacyGuard.verifyGate''')
+replace(box_service, "    @Volatile private var privacyEditInProgress = false", "    @Volatile private var privacyEditInProgress = false\n    @Volatile private var loadedEditProfile = -1L")
+# A failed connected edit needs a drop tunnel even if the new list is empty
+# and the user's ordinary Smart mode is OFF. Do not claim protection after revoke.
+replace(box_service, '''        if (!vpnRevoked && vpn != null && (SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service))) {
+            if (runCatching { vpn.establishSmartGuard() }.isSuccess) {''', '''        if (!vpnRevoked && vpn != null && (privacyEditInProgress || SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service))) {
+            if (runCatching { vpn.establishSmartGuard(fullCapture = privacyEditInProgress) }.isSuccess) {''')
+replace(box_service, "    private suspend fun savePausedPrivacyRules(json: String): String = engineLock.withLock {", '''    private suspend fun saveActivePrivacyRules(expectedProfileId: Long, json: String): String = engineLock.withLock {
+        val vpn = service as? VPNService ?: return@withLock "VPN service unavailable"
+        if (vpnRevoked || guardPaused || status.value != Status.Started ||
+            expectedProfileId < 0L || expectedProfileId != loadedProfileId ||
+            expectedProfileId != Settings.selectedProfile)
+            return@withLock "VPN state or profile changed. Retry."
+        val previous = PrivacyGuard.rules(service)
+        // Reject unsupported profiles and missing packages BEFORE disrupting
+        // the live connection or writing any settings.
+        val next: List<io.nekohasekai.sfa.secure.PrivacyRule>
+        val content: String
+        try {
+            next = PrivacyGuard.decodeInstalledRules(service, json)
+            val profile = ProfileManager.get(expectedProfileId) ?: error("Missing profile")
+            content = io.nekohasekai.sfa.secure.EnergyPolicy.tune(service,
+                io.nekohasekai.sfa.secure.WireConfig.runtimeConfig(File(profile.typed.path).readText()))
+            require(content.isNotBlank())
+            if (next.isNotEmpty()) {
+                require(!Settings.autoRedirect)
+                PrivacyGuard.validateProfile(content)
+            }
+        } catch (_: Exception) {
+            return@withLock "Selected apps or active profile are not supported. Previous settings unchanged."
+        }
+
+        // All UIDs are captured by the temporary IPv4/IPv6 drop TUN, including
+        // apps that were previously bypassed. It is installed before writes,
+        // so neither the old nor the requested rules are relaxed during handover.
+        val prepared = withContext(Dispatchers.Main) {
+            if (vpnRevoked || guardPaused || status.value != Status.Started ||
+                loadedProfileId != expectedProfileId || Settings.selectedProfile != expectedProfileId)
+                return@withContext false
+            if (runCatching { vpn.establishSmartGuard(fullCapture = true) }.isFailure)
+                return@withContext false
+            privacyEditInProgress = true
+            loadedEditProfile = expectedProfileId
+            PrivacyGuard.pause()
+            loadedProfileId = -1L
+            status.value = Status.Starting
+            true
+        }
+        if (!prepared) return@withLock "Could not establish the transition guard. No settings changed."
+
+        var committed = false
+        try {
+            withContext(Dispatchers.Main) {
+                notification.stopDynamic()
+                notification.show(lastProfileName, R.string.status_starting)
+            }
+            check(!vpnRevoked && Settings.selectedProfile == expectedProfileId)
+            if (!PrivacyGuard.save(service, next)) {
+                runCatching { PrivacyGuard.save(service, previous) }
+                error("Privacy settings write failed")
+            }
+            committed = true
+            // Reuse the preflighted content for both native and compatible
+            // engines; a concurrent subscription refresh cannot change it.
+            serviceReloadLocked(expectedProfileId, content)
+            if (!vpnRevoked && status.value == Status.Started && loadedProfileId == expectedProfileId &&
+                Settings.selectedProfile == expectedProfileId && PrivacyGuard.rules(service) == next &&
+                (next.isEmpty() || (PrivacyGuard.isReady() &&
+                    PrivacyGuard.guardedPackages(service).all { vpn.appliedRoute(it) == 1 }))) {
+                return@withLock "OK"
+            }
+            if (status.value != Status.Stopped) {
+                stopAndAlert(Alert.CreateService, "Privacy Guard reload not confirmed")
+            }
+        } catch (_: Exception) {
+            if (status.value != Status.Stopped) {
+                stopAndAlert(Alert.CreateService, "Privacy Guard live update failed")
+            }
+        } finally {
+            privacyEditInProgress = false
+            loadedEditProfile = -1L
+        }
+        // Never roll back a successfully persisted stricter policy by silently
+        // reopening its traffic. A subsequent explicit reconnect applies it.
+        val savedMessage = if (committed) "Settings saved, but VPN reload failed." else "Settings write not confirmed."
+        if (!vpnRevoked && guardPaused && vpn.smartGuardHeld && status.value == Status.Stopped)
+            "$savedMessage Local guard active. Reconnect after reviewing settings."
+        else "$savedMessage Protection unavailable or unconfirmed. Review VPN and Android Lockdown before use."
+    }
+
+    private suspend fun savePausedPrivacyRules(json: String): String = engineLock.withLock {''')
