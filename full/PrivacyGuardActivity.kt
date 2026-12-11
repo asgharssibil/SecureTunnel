@@ -99,7 +99,8 @@ class PrivacyGuardActivity:ComponentActivity(){
                     val packages=PackageQueryManager.getInstalledPackages(PackageManager.GET_PERMISSIONS)
                     val infos=packages.mapNotNull{it.applicationInfo}.associateBy{it.packageName}.toMutableMap()
                     @Suppress("DEPRECATION")
-                    pm.getInstalledApplications(0).forEach{infos.putIfAbsent(it.packageName,it)}
+                    // Prefer the current user's direct PackageManager metadata over cached/vendor records.
+                    pm.getInstalledApplications(0).forEach{infos[it.packageName]=it}
                     infos.values.filter{it.packageName!=packageName}.map{a->
                         val launchable=runCatching{pm.getLaunchIntentForPackage(a.packageName)!=null}.getOrDefault(false)
                         val ordinary=a.flags and ApplicationInfo.FLAG_SYSTEM==0||launchable
@@ -132,7 +133,7 @@ class PrivacyGuardActivity:ComponentActivity(){
             apps.filter{a->
                 val chosen=a.pkg in selected
                 val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
-                (!onlySelected||chosen)&&(chosen||showAll||(eligible&&a.internet&&a.enabled&&(a.ordinary||key.isNotBlank())))&&
+                (!onlySelected||chosen)&&(chosen||showAll||(eligible&&(a.ordinary||key.isNotBlank())))&&
                     (key.isBlank()||guardSearchKey(a.label).contains(key)||guardSearchKey(a.pkg).contains(key))
             }.sortedWith(compareByDescending<GuardApp>{it.pkg in selected}.thenByDescending{it.ordinary}.thenBy(String.CASE_INSENSITIVE_ORDER){it.label})
         }
@@ -274,7 +275,9 @@ class PrivacyGuardActivity:ComponentActivity(){
                     items(shown,key={it.pkg}){a->
                         val rule=draft.firstOrNull{it.pkg==a.pkg}
                         val old=saved.firstOrNull{it.pkg==a.pkg}
-                        val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)&&a.internet&&a.enabled
+                        // INTERNET and enabled status are informational. A valid installed UID can
+                        // be guarded before the app is enabled or starts a network connection.
+                        val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)
                         val editable=Build.VERSION.SDK_INT>=29&&canEdit&&(eligible||rule!=null)
                         ElevatedCard(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(4.dp)){
@@ -282,7 +285,12 @@ class PrivacyGuardActivity:ComponentActivity(){
                                     Column(Modifier.weight(1f)){Text(a.label,fontWeight=FontWeight.SemiBold);Text(a.pkg,style=MaterialTheme.typography.bodySmall)}
                                     Switch(rule!=null,{on->if(on)change(PrivacyRule(a.pkg))else draft=draft.filterNot{it.pkg==a.pkg}},enabled=editable)
                                 }
-                                if(!eligible)Text("System UID, disabled app, or no Internet permission.",style=MaterialTheme.typography.bodySmall)
+                                if(!eligible)Text("Cannot select: system, invalid or SecureTunnel UID (${a.uid}).",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
+                                else{
+                                    if(!a.enabled)Text("Android reports this app disabled. You can still save its protection rule.",style=MaterialTheme.typography.bodySmall)
+                                    if(!a.internet)Text("Internet permission not reported as granted. Selection is still allowed; network traffic is checked by UID.",style=MaterialTheme.typography.bodySmall)
+                                }
+                                if(!eligible||!a.enabled||!a.internet)TextButton(onClick={appSettings(a.pkg)}){Text("App info")}
                                 if(rule!=null){
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Foreground-only Internet",Modifier.weight(1f));Switch(rule.foreground,{change(rule.copy(foreground=it))},enabled=editable)}
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Block Internet When Screen Is Off",Modifier.weight(1f));Switch(rule.screenOff||rule.foreground,{change(rule.copy(screenOff=it))},enabled=editable&&!rule.foreground)}

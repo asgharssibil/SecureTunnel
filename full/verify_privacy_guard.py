@@ -78,3 +78,12 @@ assert 'val canEdit=(stopped||vpn)' in ui
 assert 'QuickRouting.saveActivePrivacyRules(this@PrivacyGuardActivity,profile,requested)' in ui
 assert 'Saved and applied to the active VPN.' in ui
 print("Connected Guard edit: preflight, full drop transition, persisted policy, fresh TUN, verified result and fail-closed recovery wiring checked")
+# App eligibility is based on installed UID, not potentially stale permission or enabled metadata.
+assert 'pm.getInstalledApplications(0).forEach{infos[it.packageName]=it}' in ui
+assert 'val eligible=PrivacyGuard.selectable(this@PrivacyGuardActivity,a.pkg,a.uid)&&a.internet' not in ui
+assert 'eligible&&a.internet&&a.enabled' not in ui
+assert 'if(!eligible)Text("Cannot select: system, invalid or SecureTunnel UID' in ui
+assert 'Internet permission not reported as granted. Selection is still allowed' in ui
+assert 'require(selectable(c,pkg,u))' in guard
+assert 'require(selectable(app,r.pkg,u))' in guard
+print("Guard picker: permission metadata is informational; installed UID validation retained in service")
