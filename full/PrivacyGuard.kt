@@ -73,13 +73,31 @@ object PrivacyGuard {
         c.packageManager.getApplicationInfo(pkg,0).uid
     }.getOrNull()
     fun selectable(c:Context,pkg:String,uid:Int):Boolean=pkg!=c.packageName&&uid!=Process.myUid()&&uid%100000>=10000
-    fun guardedPackages(c:Context):Set<String>{
+    fun guardedPackages(c:Context):Set<String> = guardedPackages(c,rules(c))
+    fun guardedPackages(c:Context,selected:List<PrivacyRule>):Set<String>{
         val result=mutableSetOf<String>()
-        for(r in rules(c)){
+        for(r in selected){
             result.add(r.pkg)
             uid(c,r.pkg)?.let{u->result.addAll(c.packageManager.getPackagesForUid(u).orEmpty())}
         }
         return result-c.packageName
+    }
+    fun encodeRules(selected:List<PrivacyRule>):String=JSONArray().apply{
+        for(r in selected)put(JSONObject().put("pkg",r.pkg).put("foreground",r.foreground).put("screenOff",r.screenOff).put("location",r.location))
+    }.toString()
+    fun decodeInstalledRules(c:Context,raw:String):List<PrivacyRule>{
+        require(raw.length<=256000){"Too many selected apps"}
+        val arr=JSONArray(raw)
+        require(arr.length()<=1000){"Too many selected apps"}
+        val result=(0 until arr.length()).map{i->
+            val o=arr.getJSONObject(i)
+            val pkg=o.getString("pkg")
+            val u=uid(c,pkg)?:error("Selected app unavailable; refresh the list")
+            require(selectable(c,pkg,u)){"Selected UID cannot be isolated"}
+            PrivacyRule(pkg,o.getBoolean("foreground"),o.getBoolean("screenOff"),o.getBoolean("location"))
+        }
+        require(result.map{it.pkg}.toSet().size==result.size){"Duplicate app selection"}
+        return result.sortedBy{it.pkg}
     }
     fun isGuarded(c:Context,pkg:String)=pkg in guardedPackages(c)
     fun effectivePackages(c:Context,apps:Set<String>,include:Boolean):Set<String>{

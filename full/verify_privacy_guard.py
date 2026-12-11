@@ -51,6 +51,17 @@ assert 'guardSearchKey' in ui
 assert 'mutableStateOf(false)' in ui and 'var showAll' in ui
 assert ui.index('label={Text("Search installed apps")}') < ui.index('LazyColumn(Modifier.weight(1f)')
 assert 'if(!loading&&!failed&&shown.isEmpty())' in ui
-assert 'enabled=changed&&stopped&&!busy&&!loading&&!failed' in ui
-assert 'val editable=Build.VERSION.SDK_INT>=29&&stopped' in ui
+assert 'enabled=changed&&canEdit' in ui
+assert 'val editable=Build.VERSION.SDK_INT>=29&&canEdit' in ui
 print("Guard app picker: enumeration, search, visibility, refresh and disconnected-save constraints verified")
+
+assert 'val paused=vpnStatus==Status.Stopped.ordinal' in ui
+assert 'QuickRouting.savePausedPrivacyRules(this@PrivacyGuardActivity,draft)' in ui
+assert 'fun savePausedPrivacyRules(json: String): String = engineLock.withLock' in box
+transaction=box.split('private suspend fun savePausedPrivacyRules(json: String)',1)[1].split('private fun releasePausedGuard()',1)[0]
+assert transaction.index('vpn.establishSmartGuard(added)') < transaction.index('PrivacyGuard.save(service, next)')
+assert 'closeSmartGuard()' not in transaction
+assert 'if (include) existing + additionalGuardPackages else existing - additionalGuardPackages' in vpn
+assert 'if (name in additionalGuardPackages) throw e' in vpn
+assert 'decodeInstalledRules' in guard
+print("Paused Guard selection transaction and keep-protection wiring verified; device tests required")

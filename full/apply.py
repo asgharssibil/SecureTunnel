@@ -1080,3 +1080,67 @@ replace(settings_screen, '''            .verticalScroll(rememberScrollState())
             )
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),''')
+
+
+# v0.13.5 — edit Guard selections while the disconnected Smart guard is held.
+# The same service owns the replacement TUN; do not release protection or
+# change Android lockdown. Include old and new selected UID aliases until
+# the next VPN connection; explicit removals may remain blocked meanwhile.
+replace(aidl, "boolean reloadSelectedProfile(long expectedProfileId);", "boolean reloadSelectedProfile(long expectedProfileId);\n  String savePausedPrivacyRules(String rulesJson);")
+replace(binder, 'private val reloadProfile: (Long) -> Boolean = { false })', 'private val reloadProfile: (Long) -> Boolean = { false }, private val savePausedRules: (String) -> String = { "Unavailable" })')
+replace(binder, "    override fun reloadSelectedProfile(expectedProfileId: Long): Boolean", "    override fun savePausedPrivacyRules(rulesJson: String): String = savePausedRules(rulesJson)\n\n    override fun reloadSelectedProfile(expectedProfileId: Long): Boolean")
+replace(box_service, '''    }, reloadProfile = { expected ->
+        runBlocking(Dispatchers.IO) { serviceReload0(expected) }
+    })''', '''    }, reloadProfile = { expected ->
+        runBlocking(Dispatchers.IO) { serviceReload0(expected) }
+    }, savePausedRules = { json ->
+        runBlocking(Dispatchers.IO) { savePausedPrivacyRules(json) }
+    })''')
+replace(vpn_service, "    fun establishSmartGuard() {", "    fun establishSmartGuard(additionalGuardPackages: Set<String> = emptySet()) {")
+s = vpn_service.read_text()
+start = s.index("    fun establishSmartGuard(additionalGuardPackages")
+end = s.index("    fun closeSmartGuard()",start)
+block = s[start:end]
+old = "val apps = PrivacyGuard.effectivePackages(this, Settings.getEffectivePerAppProxyList(), Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE)"
+assert block.count(old)==1
+block=block.replace(old, '''val include = Settings.getEffectivePerAppProxyMode() == Settings.PER_APP_PROXY_INCLUDE
+            val existing = PrivacyGuard.effectivePackages(this, Settings.getEffectivePerAppProxyList(), include)
+            val apps = if (include) existing + additionalGuardPackages else existing - additionalGuardPackages''')
+old = '''                    try { builder.addAllowedApplication(name) }
+                    catch (_: NameNotFoundException) {}'''
+assert block.count(old)==1
+block=block.replace(old, '''                    try { builder.addAllowedApplication(name) }
+                    catch (e: NameNotFoundException) {
+                        if (name in additionalGuardPackages) throw e
+                    }''')
+vpn_service.write_text(s[:start]+block+s[end:])
+replace(box_service, "    private fun releasePausedGuard() {", '''    private suspend fun savePausedPrivacyRules(json: String): String = engineLock.withLock {
+        // Serialize with engine starts/reloads. Run this short transaction on
+        // Main so release/revoke callbacks cannot interleave with its commit.
+        withContext(Dispatchers.Main) {
+            val vpn = service as? VPNService ?: return@withContext "VPN service unavailable"
+            if (vpnRevoked || !guardPaused || status.value != Status.Stopped || !vpn.smartGuardHeld)
+                return@withContext "Local guard state changed. Retry."
+            val previous = PrivacyGuard.rules(service)
+            try {
+                val next = PrivacyGuard.decodeInstalledRules(service, json)
+                val added = PrivacyGuard.guardedPackages(service, next)
+                // No preference changes until the new drop TUN is established.
+                // Builder keeps old FD open until successful establish.
+                vpn.establishSmartGuard(added)
+                if (vpnRevoked || !guardPaused || !vpn.smartGuardHeld)
+                    return@withContext "VPN protection changed; settings not saved."
+                if (!PrivacyGuard.save(service, next)) {
+                    // Keep the stricter union tunnel and attempt to restore
+                    // the prior preferences; do not report an unconfirmed save.
+                    runCatching { PrivacyGuard.save(service, previous) }
+                    return@withContext "Settings write failed. Local guard retained; reconnect after reviewing settings."
+                }
+                "OK"
+            } catch (_: Exception) {
+                "Could not apply selections safely. Local guard was not intentionally released."
+            }
+        }
+    }
+
+    private fun releasePausedGuard() {''')

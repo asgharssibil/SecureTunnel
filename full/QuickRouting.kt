@@ -128,6 +128,8 @@ object QuickRouting {
             if(b.status==Status.Started.ordinal&&b.activeProfileId>=0L)
                 packages.associateWith{b.getAppliedAppRoute(it)} else emptyMap()
         }?:emptyMap()
+    suspend fun savePausedPrivacyRules(c:Context,rules:List<PrivacyRule>):String? =
+        service(c){it.savePausedPrivacyRules(PrivacyGuard.encodeRules(rules))}
     suspend fun protection(c:Context):Int=service(c){it.protectionFlags}?:-1
     suspend fun serverRunning(c:Context):Boolean=service(c){it.status==Status.Started.ordinal}==true
     suspend fun serviceStatus(c:Context):Int?=service(c){it.status}
