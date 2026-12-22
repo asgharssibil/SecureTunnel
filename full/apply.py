@@ -85,6 +85,8 @@ replace(qr, '    private fun handleScanSuccess(rawValue: String) {', '''    var 
 
 # v0.4: use the focused connection home for local VPN profiles.
 shutil.copy2(overlay / "SecureHome.kt", dest / "SecureHome.kt")
+for source in ("HomeState.kt", "HomeControls.kt"):
+    shutil.copy2(overlay / source, dest / source)
 replace(strings, '<string name="title_dashboard">Dashboard</string>', '<string name="title_dashboard">Home</string>')
 replace(strings, '<string name="title_groups">Groups</string>', '<string name="title_groups">Proxies</string>')
 s = main.read_text()

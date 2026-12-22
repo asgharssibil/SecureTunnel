@@ -231,7 +231,7 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("Privacy & VPN protection",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                TextButton(onClick={state.refresh++},enabled=running){Text("Refresh")}
+                TextButton(onClick={state.refresh++},enabled=running && state.consent){Text("Refresh")}
             }
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("Automatic exit check",Modifier.weight(1f))

@@ -7,7 +7,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,9 +38,17 @@ class SubscriptionActivity:ComponentActivity(){
     private var imported by mutableStateOf(false)
     private fun pasteInput(){
         val cb=getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip=cb.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
-        if(clip.length<=8_000_000){input=clip;message=if(clip.isBlank())"Clipboard is empty. Paste or enter your configuration." else "Configuration loaded. Tap Import & validate."}
-        else message="Configuration exceeds the size limit."
+        val clip = try {
+            cb.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
+        } catch (_: SecurityException) { null }
+        when {
+            clip.isNullOrBlank() -> message = "No clipboard text available. Paste or enter your configuration."
+            clip.length > 8_000_000 -> message = "Configuration exceeds the size limit."
+            else -> {
+                input = clip
+                message = "Configuration loaded. Tap Import & validate."
+            }
+        }
     }
     override fun onWindowFocusChanged(hasFocus:Boolean){
         super.onWindowFocusChanged(hasFocus)
@@ -103,7 +110,7 @@ class SubscriptionActivity:ComponentActivity(){
         val result=store.select(item.id)
         message="Imported ${item.count} servers · ${item.skipped} skipped. "+result
     }
-    @OptIn(ExperimentalMaterial3Api::class)
+    @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
     @Composable private fun Screen(){
         LaunchedEffect(Unit){
             if(launchImport){
@@ -115,7 +122,12 @@ class SubscriptionActivity:ComponentActivity(){
             }
         }
         val importTitle=when(mode){"link"->"Subscription link";"paste"->"Paste configuration";"qr"->"Scan QR code";"file"->"Import file";else->"VPN profiles"}
-        Scaffold(topBar={TopAppBar(title={Text(importTitle)},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
+        Scaffold(bottomBar = {
+            if (busy || message.isNotBlank()) Column(Modifier.navigationBarsPadding().imePadding()) {
+                if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                ActionNotice(message) { message = "" }
+            }
+        }, topBar={TopAppBar(title={Text(importTitle)},navigationIcon={TextButton(onClick={finish()}){Text("Back")}},actions={TextButton(onClick={startActivity(Intent(this@SubscriptionActivity,PrivacyActivity::class.java))}){Text("Privacy")}})}){pad->
             LazyColumn(Modifier.fillMaxSize().padding(pad),contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
                 item{
                     Text("SECURETUNNEL",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
@@ -123,8 +135,7 @@ class SubscriptionActivity:ComponentActivity(){
                         Text("Your network, your choice.",style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.Bold)
                         Text("${data.size+localProfiles.size} profiles · ${data.sumOf{it.count}} imported servers")
                     }
-                    AnimatedVisibility(busy){LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=8.dp))}
-                    AnimatedVisibility(message.isNotEmpty()){Text(message,Modifier.padding(top=10.dp),color=MaterialTheme.colorScheme.primary)}
+
                 }
                 item{
                     ElevatedCard(Modifier.fillMaxWidth()){
@@ -132,7 +143,7 @@ class SubscriptionActivity:ComponentActivity(){
                             Text("Add VPN profile",style=MaterialTheme.typography.titleLarge)
                             OutlinedTextField(name,{name=it},label={Text("Name (optional, detected automatically)")},modifier=Modifier.fillMaxWidth(),singleLine=true,enabled=!busy)
                             OutlinedTextField(input,{input=it},label={Text(if(mode=="link")"HTTPS subscription link" else "VPN configuration / vpn:// / JSON")},modifier=Modifier.fillMaxWidth(),maxLines=5,enabled=!busy)
-                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 OutlinedButton(enabled=!busy,onClick={
                                     pasteInput()
                                 }){Text("Paste")}
@@ -146,11 +157,15 @@ class SubscriptionActivity:ComponentActivity(){
                     }
                 }
                 if(mode.isBlank()) item{
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                         OutlinedButton(enabled=!busy&&data.any{it.url.isNotEmpty()},onClick={runTask{
                             var ok=0;var bad=0
-                            for(s in store.list().filter{it.url.isNotEmpty()}){if(runCatching{store.refresh(s.id)}.isSuccess)ok++ else bad++}
-                            message="Updated $ok · failed $bad. Restart active tunnel to apply updates."
+                            for (s in store.list().filter { it.url.isNotEmpty() }) {
+                                try { store.refresh(s.id); ok++ }
+                                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (_: Exception) { bad++ }
+                            }
+                            message="Updated $ok · failed $bad. Check the active profile on Home."
                         }}){Text("Refresh all")}
                         OutlinedButton(onClick={finish()}){Text("VPN dashboard")}
                     }
@@ -161,13 +176,13 @@ class SubscriptionActivity:ComponentActivity(){
                             Text(s.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                             Text("${s.count} servers · ${s.skipped} skipped")
                             Text("Updated "+DateFormat.getDateTimeInstance().format(Date(s.updated)),style=MaterialTheme.typography.bodySmall)
-                            Text(if(s.generated)"Lowest latency + Balance + manual selection • Test servers in Home / Proxies" else "Native sing-box JSON • original routing preserved",style=MaterialTheme.typography.bodySmall)
+                            Text(if(s.generated)"Lowest latency + Balance + manual selection • Test servers in Home / Server" else "Native sing-box JSON • original routing preserved",style=MaterialTheme.typography.bodySmall)
                             if(s.url.isNotEmpty()) Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                                 Text("Daily auto-update");Switch(s.auto,{value->runTask{store.setAuto(s.id,value)}},enabled=!busy)
                             }
-                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 Button(enabled=!busy,onClick={runTask{message=store.select(s.id)}}){Text("Select")}
-                                if(s.url.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={runTask{val t=store.refresh(s.id);message="Updated ${t.count} servers. Restart active tunnel to apply."}}){Text("Refresh")}
+                                if(s.url.isNotEmpty()) OutlinedButton(enabled=!busy,onClick={runTask("Refresh failed. Check the subscription and active tunnel before retrying."){val t=store.refresh(s.id);message="Updated ${t.count} servers. Check the active profile on Home."}}){Text("Refresh")}
                                 TextButton(enabled=!busy,onClick={pendingRemove=s}){Text("Delete")}
                             }
                             OutlinedButton(enabled=!busy,onClick={ProfileShareActivity.open(this@SubscriptionActivity,s.profileId)},modifier=Modifier.fillMaxWidth()){Text("Share")}
@@ -183,7 +198,7 @@ class SubscriptionActivity:ComponentActivity(){
                         Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                             Text(p.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
                             Text("Local profile")
-                            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                                 Button(enabled=!busy,onClick={runTask{message=store.selectProfile(p.id)}}){Text("Select")}
                                 TextButton(enabled=!busy,onClick={pendingLocalRemove=p}){Text("Delete")}
                             }
