@@ -1,7 +1,7 @@
 name: Build SecureTunnel VPN
 on:
   push:
-    branches: [main, privacy-guard]
+    branches: [main, privacy-guard, android/home-redesign]
   workflow_dispatch:
 permissions:
   contents: read

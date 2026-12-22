@@ -122,6 +122,8 @@ object PrivacyGuard {
     }
     @Volatile private var session:Session?=null
     private data class Diagnostic(
+        val lastFocus:AtomicLong=AtomicLong(),
+        val lastPermit:AtomicLong=AtomicLong(),
         val exitWall:AtomicLong=AtomicLong(),
         val exitElapsed:AtomicLong=AtomicLong(),
         val firstDropWall:AtomicLong=AtomicLong(),
@@ -151,6 +153,11 @@ object PrivacyGuard {
         val old=focus
         if(old.pkg!=pkg)observeExit(old.pkg)
         focus=Focus(pkg,if(pkg!=null&&connected)SystemClock.elapsedRealtime()+LEASE_MS else 0,connected)
+        if (connected && pkg != null && (old.pkg != pkg || old.until == 0L)) {
+            session?.byUid?.forEach { (u, rules) ->
+                if (rules.any { it.foreground && it.pkg == pkg }) diag(u).lastFocus.set(System.currentTimeMillis())
+            }
+        }
     }
     fun detectorConnected()=focus.connected
     fun needsDetector(c:Context)=rules(c).any{it.foreground}
@@ -204,7 +211,10 @@ object PrivacyGuard {
                     // Detect package/UID reuse instead of trusting an old package mapping.
                     val owners=runCatching{s.context.packageManager.getPackagesForUid(u)?.toSet()}.getOrNull()?:return UNKNOWN
                     if(s.byUid.getValue(u).none{it.pkg in owners})return UNKNOWN
-                    if(uidAllowed(s,u))return u
+                    if(uidAllowed(s,u)){
+                        diag(u).lastPermit.set(System.currentTimeMillis())
+                        return u
+                    }
                     drop(u);return BLOCKED
                 }
                 // Shared/system DNS and delegated system sockets cannot be
@@ -246,6 +256,8 @@ object PrivacyGuard {
         val d=uid(c,pkg)?.let{diagnostics[it]}
         fun date(v:Long)=if(v>0)java.text.DateFormat.getDateTimeInstance().format(java.util.Date(v))else "Not observed"
         return listOf(
+            "Last confirmed foreground entry" to date(d?.lastFocus?.get()?:0),
+            "Last UID allow decision" to date(d?.lastPermit?.get()?:0),
             "Last observed foreground exit" to date(d?.exitWall?.get()?:0),
             "First denied packet after exit" to date(d?.firstDropWall?.get()?:0),
             "Observed exit → first denied packet" to (d?.delay?.get()?.takeIf{it>=0}?.let{"$it ms"}?:"Not measured"),

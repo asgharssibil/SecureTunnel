@@ -138,7 +138,14 @@ class PrivacyGuardActivity:ComponentActivity(){
             }.sortedWith(compareByDescending<GuardApp>{it.pkg in selected}.thenByDescending{it.ordinary}.thenBy(String.CASE_INSENSITIVE_ORDER){it.label})
         }
         fun change(rule:PrivacyRule){draft=(draft.filterNot{it.pkg==rule.pkg}+rule).sortedBy{it.pkg}}
+        fun needsDetectorForNewRules() = draft.any { next ->
+            next.foreground && saved.none { it.pkg == next.pkg && it.foreground }
+        } && !PrivacyGuard.detectorConnected()
         fun apply(){
+            if (needsDetectorForNewRules()) {
+                message = "Foreground detector unavailable. Enable it before adding foreground-only rules."
+                return
+            }
             busy=true;message=""
             scope.launch{
                 try{
@@ -218,6 +225,10 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 Row(verticalAlignment=Alignment.CenterVertically){
                                     Text(if(detector)"Foreground detector connected" else "Foreground detector permission required",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
                                     TextButton(onClick={showSetup=!showSetup}){Text(if(showSetup)"Hide" else "Setup")}
+                                }
+                                if (!detector && saved.any { it.foreground }) {
+                                    Text("Foreground-only apps stay blocked even when open until detection reconnects.", color=MaterialTheme.colorScheme.error)
+                                    TextButton(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}) { Text("Open Accessibility") }
                                 }
                                 if(flags<0||flags and 2==0)Text("System lockdown not confirmed",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                                 if(showSetup){
@@ -339,6 +350,16 @@ class PrivacyGuardActivity:ComponentActivity(){
                 Button(onClick={confirm=true},enabled=changed&&canEdit,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text(if(busy)"Applying…" else "Save guard settings")}
             }
         }
-        if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. A connected save briefly blocks all network apps while rebuilding the VPN, including bypass apps. If reload fails, review the connection status before use. If a local guard is active, it remains active; removed apps may stay blocked until reconnect.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
+        if (confirm && !detector && needsDetectorForNewRules()) AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Enable foreground detection first") },
+            text = { Text("Without a connected detector, foreground-only apps lose Internet even when open. Enable SecureTunnel Privacy Guard in Accessibility, then return and save. Existing protection stays in place.") },
+            confirmButton = { TextButton(onClick = {
+                confirm = false
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }) { Text("Open Accessibility") } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+        )
+        else if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. A connected save briefly blocks all network apps while rebuilding the VPN, including bypass apps. If reload fails, review the connection status before use. If a local guard is active, it remains active; removed apps may stay blocked until reconnect.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
     }
 }

@@ -23,7 +23,7 @@ assert "PrivacyGuard.isGuarded(context,p)" in split
 assert "getConnectionOwnerUid" in guard and "LEASE_MS=550L" in guard
 assert "active_filters" in guard and 'tun.put("stack","gvisor")' in guard
 assert "w.isActive" in focus and "w.isFocused" not in focus and "it.isFocused" in focus
-assert "TYPE_APPLICATION" in focus and "w.root?.packageName" in focus
+assert "TYPE_APPLICATION" in focus and "root.packageName" in focus and "root.windowId != w.id" in focus
 assert 'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in manifest
 assert manifest.count('android:name=".bg.VPNService"')==1
 print("App Privacy Guard generated-source checks passed; no physical-device claim")
@@ -87,3 +87,12 @@ assert 'Internet permission not reported as granted. Selection is still allowed'
 assert 'require(selectable(c,pkg,u))' in guard
 assert 'require(selectable(app,r.pkg,u))' in guard
 print("Guard picker: permission metadata is informational; installed UID validation retained in service")
+
+interrupt=focus.split("override fun onInterrupt()",1)[1].split("override fun onUnbind",1)[0]
+assert "stopDetection()" not in interrupt
+assert interrupt.index("invalidateFocus(true)") < interrupt.index("handler.post(heartbeat)")
+assert "w.root ?: rootInActiveWindow" in focus
+assert "PrivacyGuard.invalidateFocus(false)" in focus
+assert "needsDetectorForNewRules()" in ui and "Enable foreground detection first" in ui
+assert "Last confirmed foreground entry" in guard and "Last UID allow decision" in guard
+print("Foreground detector recovery and setup wiring passed")

@@ -38,7 +38,11 @@ class PrivacyFocusService:AccessibilityService(){
             val focused=windows.filter{it.isFocused}
             val w=focused.singleOrNull()?:return@runCatching null
             if(!w.isActive||w.type!=AccessibilityWindowInfo.TYPE_APPLICATION)return@runCatching null
-            w.root?.packageName?.toString()?.takeIf{it.isNotBlank()}
+            // Some devices return a null window root while activities resume.
+            // Never use an unrelated active window or an event's package as proof.
+            val root = w.root ?: rootInActiveWindow ?: return@runCatching null
+            if (w.id < 0 || root.windowId != w.id) return@runCatching null
+            root.packageName?.toString()?.takeIf { it.isNotBlank() }
         }.getOrNull()
         PrivacyGuard.focusedWindow(pkg,running)
     }
@@ -48,7 +52,14 @@ class PrivacyFocusService:AccessibilityService(){
         PrivacyGuard.invalidateFocus(true)
         refresh()
     }
-    override fun onInterrupt(){stopDetection()}
+    override fun onInterrupt() {
+        // Feedback interruption does not unbind the accessibility service.
+        // Revoke immediately and require a new window sample before permitting traffic.
+        if (!running) return
+        PrivacyGuard.invalidateFocus(true)
+        handler.removeCallbacks(heartbeat)
+        handler.post(heartbeat)
+    }
     override fun onUnbind(intent:android.content.Intent?):Boolean{
         stopDetection();return super.onUnbind(intent)
     }
