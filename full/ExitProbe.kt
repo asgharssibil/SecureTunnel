@@ -23,6 +23,7 @@ data class ExitAudit(val ip: String, val country: String, val city: String, val 
 
 internal enum class ExitSource(val label: String, val endpoint: String) {
     IP_INFO("IPinfo", "https://ipinfo.io/json"),
+    GEOJS("GeoJS", "https://get.geojs.io/v1/ip/geo.json"),
     CLOUDFLARE("Cloudflare", "https://1.1.1.1/cdn-cgi/trace")
 }
 
@@ -42,9 +43,9 @@ internal object ExitProbe {
 
     private fun parse(source: ExitSource, body: String): ExitAudit {
         val fields = when (source) {
-            ExitSource.IP_INFO -> {
+            ExitSource.IP_INFO, ExitSource.GEOJS -> {
                 val json = JSONObject(body)
-                ExitAudit(json.optString("ip").trim(), json.optString("country"),
+                ExitAudit(json.optString("ip").trim(), json.optString(if (source == ExitSource.GEOJS) "country_code" else "country"),
                     json.optString("city").takeIf { !json.isNull("city") && it.none(Char::isISOControl) }
                         ?.take(80).orEmpty(), json.optString("timezone").takeIf { it in zones }.orEmpty())
             }
@@ -68,6 +69,29 @@ internal object ExitProbe {
         return fields.copy(country = fields.country.takeIf { countryCode.matches(it) }.orEmpty())
     }
 
+    internal fun compare(samples: Map<ExitSource, ExitResult>): ExitResult {
+        if (samples.values.any { it.networkChanged }) return changed()
+        val reports = samples.values.mapNotNull { it.report }
+        val details = samples.entries.joinToString("\n") { (provider, result) ->
+            result.report?.let { "${provider.label} · ${it.ip} · ${it.country.ifBlank { "Unknown" }}" } ?: result.message
+        }
+        fun rejected(reason: String) = ExitResult(message = "Unconfirmed · $reason\n$details")
+        if (reports.isEmpty()) return rejected("No valid responses.")
+        fun address(ip: String) = if (':' in ip) java.net.InetAddress.getByName(ip).hostAddress else ip
+        // Only numeric literals validated by parse() reach this comparison.
+        if (reports.map { address(it.ip) }.distinct().size > 1)
+            return rejected("Different exit IPs. Check server rotation or IPv4/IPv6.")
+        val complete = reports.filter { it.country in java.util.Locale.getISOCountries() }
+        if (complete.map { it.country }.distinct().size > 1) return rejected("Countries differ.")
+        if (complete.size < 2) return rejected("Need two matching IP and country reports.")
+        val zones = complete.map { it.timezone }.filter { it.isNotBlank() }.distinct()
+        val location = complete.first().copy(
+            timezone = zones.singleOrNull().orEmpty(),
+            city = complete.map { it.city }.filter { it.isNotBlank() }.distinct().singleOrNull().orEmpty())
+        val zoneNote = if (zones.size > 1) " Timezones differ." else if (zones.size == 1) " Timezone is an estimate." else ""
+        return ExitResult(location, "IP and country match across ${complete.size} services.$zoneNote\n$details")
+    }
+
     private fun changed() = ExitResult(message = "VPN network changed. Wait for the VPN to reconnect and refresh.", networkChanged = true)
 
     internal fun request(
@@ -82,7 +106,7 @@ internal object ExitProbe {
                 connection.useCaches = false
                 connection.connectTimeout = 6000
                 connection.readTimeout = 6000
-                connection.setRequestProperty("Accept", if (source == ExitSource.IP_INFO) "application/json" else "text/plain")
+                connection.setRequestProperty("Accept", if (source != ExitSource.CLOUDFLARE) "application/json" else "text/plain")
                 if (!valid()) return changed()
                 val code = connection.responseCode
                 if (!valid()) return changed()

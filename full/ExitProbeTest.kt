@@ -55,5 +55,14 @@ fun main() = runBlocking {
     var checks = 0
     check(ExitProbe.request(primary, { ++checks <= 3 }) { Response(it,200,sample) }.networkChanged)
     check(ExitProbe.check(primary, { true }) { Response(it, 200, sample) }.report?.country == "FI")
+    val geo = get("""{"ip":"203.0.113.9","country_code":"FI","timezone":"Europe/Helsinki"}""",source=ExitSource.GEOJS)
+    val cf = get("ip=203.0.113.9\nloc=FI", source=fallback)
+    val denied = get("",403)
+    val pair = mapOf(primary to denied, fallback to cf, ExitSource.GEOJS to geo)
+    check(ExitProbe.compare(pair).report?.timezone == "Europe/Helsinki")
+    check(ExitProbe.compare(pair - ExitSource.GEOJS).report == null)
+    check(ExitProbe.compare(pair + (primary to get(sample))).report == null)
+    check(ExitProbe.compare(pair + (fallback to get("ip=203.0.113.9\nloc=DE",source=fallback))).report == null)
+    check(ExitProbe.compare(pair + (primary to denied.copy(networkChanged=true))).networkChanged)
     println("Exit probe response, cancellation boundary, network switch and HTTP fixtures passed.")
 }

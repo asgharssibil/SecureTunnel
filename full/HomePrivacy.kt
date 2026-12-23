@@ -64,6 +64,8 @@ class HomePrivacyState internal constructor() {
     var protection by mutableIntStateOf(-1)
     var refresh by mutableIntStateOf(0)
     var confirm by mutableStateOf(false)
+    var multi by mutableStateOf(false)
+    var askMulti by mutableStateOf(false)
     var confirmBackup by mutableStateOf(false)
     var backup by mutableStateOf(false)
     var exitRequest by mutableIntStateOf(0)
@@ -93,6 +95,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
     val state = remember(context) {
         HomePrivacyState().apply {
             consent = prefs.getBoolean("consent", false)
+            multi = consent && prefs.getBoolean("multi_exit_v1", false)
             backup = consent && prefs.getBoolean("cloudflare_fallback_v1", false)
             lastProtection = prefs.getInt("last_protection", -1)
             mode = SmartGuardPolicy.mode(context)
@@ -155,7 +158,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         if(visible&&status==Status.Stopped&&state.restoreNeeded&&!state.restoreDismissed)state.restorePrompt=true
         if(status!=Status.Stopped)state.restorePrompt=false
     }
-    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.physicalNetwork,state.exitRequest,state.backup){
+    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.physicalNetwork,state.exitRequest,state.backup,state.multi){
         state.audit=null
         state.failed=false
         state.checking=false
@@ -182,7 +185,17 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
             val systemDnsBlocked = PrivacyGuard.systemDnsBlocks() > before
             val note = if (primary.report == null && systemDnsBlocked)
                 " Guard also blocked system DNS during this check. Counts include other apps." else ""
-            val result = if (primary.report == null && !primary.networkChanged && state.backup &&
+            val result = if (state.multi && !primary.networkChanged && state.consent && sameVpn()) {
+                state.progress = "Comparing exit IP and country with GeoJS…"
+                val geo = sample(ExitSource.GEOJS)
+                val samples = linkedMapOf(ExitSource.IP_INFO to primary, ExitSource.GEOJS to geo)
+                if (samples.values.any { it.report?.country.isNullOrBlank() } &&
+                    !geo.networkChanged && state.multi && state.consent && sameVpn()) {
+                    state.progress = "Checking a second source with Cloudflare…"
+                    samples[ExitSource.CLOUDFLARE] = sample(ExitSource.CLOUDFLARE)
+                }
+                ExitProbe.compare(samples)
+            } else if (primary.report == null && !primary.networkChanged && state.backup &&
                     state.consent && sameVpn()) {
                 state.progress=primary.message+" Trying Cloudflare over VPN…"
                 val backup = sample(ExitSource.CLOUDFLARE)
@@ -195,7 +208,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
             }
             state.audit=result.report
             state.failed=result.report == null
-            state.progress=result.message+note
+            state.progress=(if (!state.multi && result.report != null) "Single source · unconfirmed. " else "")+result.message+note
             state.lastAttempt=java.text.DateFormat.getTimeInstance().format(java.util.Date())
         } finally { state.checking=false }
     }
@@ -234,6 +247,17 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         text={Text("While Home is visible and connected, SecureTunnel requests ipinfo.io after connecting, changing a server or refreshing. The provider sees the request IP. A custom profile may still route directly. No GPS coordinates are collected. You can turn this off at any time.")},
         confirmButton={TextButton(onClick={prefs.edit().putBoolean("consent",true).apply();state.consent=true;state.confirm=false}){Text("Enable")}},
         dismissButton={TextButton(onClick={state.confirm=false}){Text("Cancel")}})
+    if(state.askMulti && state.consent) AlertDialog(
+        onDismissRequest={state.askMulti=false},
+        title={Text("Compare exit reports?")},
+        text={Text("Each check contacts IPinfo and GeoJS over the VPN. Cloudflare is used if a report is missing. Each service sees the request IP. Custom routing may expose a direct IP. Only matching IP and country reports are accepted.")},
+        confirmButton={TextButton(onClick={
+            prefs.edit().putBoolean("multi_exit_v1",true).apply()
+            state.askMulti=false
+            state.multi=true
+        }){Text("Enable and check")}},
+        dismissButton={TextButton(onClick={state.askMulti=false}){Text("Cancel")}}
+    )
     if(state.confirmBackup) AlertDialog(
         onDismissRequest={state.confirmBackup=false},
         title={Text("Use Cloudflare if IPinfo fails?")},
@@ -265,8 +289,8 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
                 Text("Automatic exit check",Modifier.weight(1f))
                 Switch(checked=state.consent,onCheckedChange={on->
                     if(on)state.confirm=true else {
-                        prefs.edit().putBoolean("consent",false).remove("cloudflare_fallback_v1").apply()
-                        state.consent=false;state.backup=false;state.audit=null;state.confirmBackup=false
+                        prefs.edit().putBoolean("consent",false).remove("multi_exit_v1").remove("cloudflare_fallback_v1").apply()
+                        state.multi=false;state.askMulti=false;state.consent=false;state.backup=false;state.audit=null;state.confirmBackup=false
                     }
                 })
             }
@@ -274,7 +298,16 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             Text(state.progress,style=MaterialTheme.typography.bodySmall,
                 color=if(state.failed)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             if (state.lastAttempt.isNotBlank()) Text("Last check · "+state.lastAttempt,style=MaterialTheme.typography.labelSmall)
-            if (state.consent && (state.backup || state.failed)) {
+            if (state.consent) Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("Verify with two sources",Modifier.weight(1f))
+                Switch(checked=state.multi,onCheckedChange={on->
+                    if (on) state.askMulti=true else {
+                        prefs.edit().remove("multi_exit_v1").apply()
+                        state.multi=false
+                    }
+                })
+            }
+            if (!state.multi && state.consent && (state.backup || state.failed)) {
                 if (state.backup) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
                         Text("Cloudflare backup",Modifier.weight(1f))
