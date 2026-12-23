@@ -30,16 +30,10 @@ import io.nekohasekai.sfa.aidl.IService
 import io.nekohasekai.sfa.bg.VPNService
 import io.nekohasekai.sfa.constant.Action
 import io.nekohasekai.sfa.constant.Status
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.CancellationException
-import org.json.JSONObject
 import java.net.HttpURLConnection
-import java.net.URL
 import java.util.TimeZone
 
-data class ExitAudit(val ip:String,val country:String,val city:String,val timezone:String)
 private data class LocalPrivacy(val zone:String,val location:Boolean?)
 private data class Underlying(val wifi:Boolean,val cellular:Boolean,val other:Boolean,val validated:Boolean)
 private fun underlying(cm:ConnectivityManager):Underlying?=runCatching{
@@ -61,26 +55,6 @@ private fun activeTunnel(cm:ConnectivityManager):Network? {
     val n=cm.activeNetwork?:return null
     return n.takeIf{cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN)==true}
 }
-private fun checkExit(cm:ConnectivityManager,network:Network):ExitAudit {
-    check(activeTunnel(cm)==network){"VPN network unavailable"}
-    val connection=network.openConnection(URL("https://ipinfo.io/json")) as HttpURLConnection
-    try {
-        connection.connectTimeout=8000;connection.readTimeout=8000
-        connection.instanceFollowRedirects=false;connection.useCaches=false
-        check(connection.responseCode in 200..299){"IP service unavailable"}
-        val raw=connection.inputStream.bufferedReader().use{reader->
-            val buffer=CharArray(2048);val output=StringBuilder()
-            while(true){val n=reader.read(buffer);if(n<0)break;output.append(buffer,0,n);check(output.length<=16384)}
-            output.toString()
-        }
-        check(activeTunnel(cm)==network){"Network changed during check"}
-        val j=JSONObject(raw)
-        val ip=j.optString("ip").trim()
-        check(ip.isNotBlank()&&ip.length<=64){"Missing exit IP"}
-        val zone=j.optString("timezone").takeIf{it in TimeZone.getAvailableIDs()}?: ""
-        return ExitAudit(ip,j.optString("country").take(8),j.optString("city").take(80),zone)
-    } finally {connection.disconnect()}
-}
 class HomePrivacyState internal constructor() {
     var audit by mutableStateOf<ExitAudit?>(null)
     var progress by mutableStateOf("Connect VPN to check exit")
@@ -90,6 +64,12 @@ class HomePrivacyState internal constructor() {
     var protection by mutableIntStateOf(-1)
     var refresh by mutableIntStateOf(0)
     var confirm by mutableStateOf(false)
+    var confirmBackup by mutableStateOf(false)
+    var backup by mutableStateOf(false)
+    var exitRequest by mutableIntStateOf(0)
+    var checking by mutableStateOf(false)
+    var failed by mutableStateOf(false)
+    var lastAttempt by mutableStateOf("")
     var originalZone by mutableStateOf("")
     var originalAutomatic by mutableStateOf<Int?>(null)
     var restoreNeeded by mutableStateOf(false)
@@ -110,7 +90,14 @@ class HomePrivacyState internal constructor() {
 fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:String):HomePrivacyState {
     val context=LocalContext.current
     val prefs=remember(context){context.getSharedPreferences("home_privacy_v1",Context.MODE_PRIVATE)}
-    val state=remember{HomePrivacyState().apply{consent=prefs.getBoolean("consent",false);lastProtection=prefs.getInt("last_protection",-1);mode=SmartGuardPolicy.mode(context)}}
+    val state = remember(context) {
+        HomePrivacyState().apply {
+            consent = prefs.getBoolean("consent", false)
+            backup = consent && prefs.getBoolean("cloudflare_fallback_v1", false)
+            lastProtection = prefs.getInt("last_protection", -1)
+            mode = SmartGuardPolicy.mode(context)
+        }
+    }
     val cm=remember(context){context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager}
     var network by remember{mutableStateOf<Network?>(null)}
     val running=status==Status.Started
@@ -168,21 +155,49 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         if(visible&&status==Status.Stopped&&state.restoreNeeded&&!state.restoreDismissed)state.restorePrompt=true
         if(status!=Status.Stopped)state.restorePrompt=false
     }
-    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.physicalNetwork,state.refresh){
+    LaunchedEffect(running,visible,state.consent,profileId,routeKey,network,state.physicalNetwork,state.exitRequest,state.backup){
         state.audit=null
+        state.failed=false
+        state.checking=false
+        state.lastAttempt=""
         if(!running){state.progress="Connect VPN to check exit";return@LaunchedEffect}
         if(!state.consent){state.progress="Enable automatic exit check";return@LaunchedEffect}
         if(!visible){state.progress="Paused while Home is hidden";return@LaunchedEffect}
-        state.progress="Checking VPN exit…"
-        // Debounce rapid selector and network changes; never use ordinary direct Internet as fallback.
-        delay(1200)
-        val n=network?:activeTunnel(cm)
-        if(n==null){state.progress="No VPN network detected; check skipped";return@LaunchedEffect}
+        state.checking=true
         try {
-            val report=withContext(Dispatchers.IO){checkExit(cm,n)}
-            state.audit=report;state.progress="Exit sampled on VPN network; profile routing may differ"
-        }catch(e:CancellationException){throw e}
-        catch(e:Exception){state.progress="Exit check unavailable. Tap Refresh to retry."}
+            state.progress="Checking VPN exit with IPinfo…"
+            delay(600)
+            val n = runCatching { activeTunnel(cm) }.getOrNull()
+            if(n==null){
+                state.failed=true
+                state.progress="No active VPN route for SecureTunnel. Check the tunnel and split tunneling. No request sent."
+                return@LaunchedEffect
+            }
+            fun sameVpn() = runCatching { activeTunnel(cm) == n }.getOrDefault(false)
+            suspend fun sample(source: ExitSource) = ExitProbe.check(source, ::sameVpn) { url ->
+                n.openConnection(url) as HttpURLConnection
+            }
+            val before = PrivacyGuard.systemDnsBlocks()
+            val primary = sample(ExitSource.IP_INFO)
+            val systemDnsBlocked = PrivacyGuard.systemDnsBlocks() > before
+            val note = if (primary.report == null && systemDnsBlocked)
+                " Guard also blocked system DNS during this check. Counts include other apps." else ""
+            val result = if (primary.report == null && !primary.networkChanged && state.backup &&
+                    state.consent && sameVpn()) {
+                state.progress=primary.message+" Trying Cloudflare over VPN…"
+                val backup = sample(ExitSource.CLOUDFLARE)
+                backup.copy(message=primary.message+" "+backup.message)
+            } else primary
+            if (!sameVpn() || result.networkChanged) {
+                state.failed=true
+                state.progress="VPN changed. Refresh after it reconnects."
+                return@LaunchedEffect
+            }
+            state.audit=result.report
+            state.failed=result.report == null
+            state.progress=result.message+note
+            state.lastAttempt=java.text.DateFormat.getTimeInstance().format(java.util.Date())
+        } finally { state.checking=false }
     }
     // Ask the actual local VPN service via its existing private binder.
     // A missing service or unsupported API is Unknown, never guessed Off.
@@ -219,6 +234,17 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         text={Text("While Home is visible and connected, SecureTunnel requests ipinfo.io after connecting, changing a server or refreshing. The provider sees the request IP. A custom profile may still route directly. No GPS coordinates are collected. You can turn this off at any time.")},
         confirmButton={TextButton(onClick={prefs.edit().putBoolean("consent",true).apply();state.consent=true;state.confirm=false}){Text("Enable")}},
         dismissButton={TextButton(onClick={state.confirm=false}){Text("Cancel")}})
+    if(state.confirmBackup) AlertDialog(
+        onDismissRequest={state.confirmBackup=false},
+        title={Text("Use Cloudflare if IPinfo fails?")},
+        text={Text("This will retry now and after future IPinfo failures using HTTPS to 1.1.1.1 on the active VPN network. Cloudflare sees the request IP and returns IP and country only. Custom routes may expose a direct IP. You can turn this off below.")},
+        confirmButton={TextButton(onClick={
+            prefs.edit().putBoolean("cloudflare_fallback_v1",true).apply()
+            state.confirmBackup=false
+            state.backup=true
+        }){Text("Enable and retry")}},
+        dismissButton={TextButton(onClick={state.confirmBackup=false}){Text("Cancel")}}
+    )
     return state
 }
 @Composable
@@ -231,18 +257,40 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
         Column(Modifier.padding(14.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("Privacy & VPN protection",fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
-                TextButton(onClick={state.refresh++},enabled=running && state.consent){Text("Refresh")}
+                TextButton(onClick={state.exitRequest++},enabled=running && state.consent && !state.checking){
+                    Text(if (state.checking) "Checking…" else "Refresh")
+                }
             }
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text("Automatic exit check",Modifier.weight(1f))
                 Switch(checked=state.consent,onCheckedChange={on->
-                    if(on)state.confirm=true else {prefs.edit().putBoolean("consent",false).apply();state.consent=false;state.audit=null}
+                    if(on)state.confirm=true else {
+                        prefs.edit().putBoolean("consent",false).remove("cloudflare_fallback_v1").apply()
+                        state.consent=false;state.backup=false;state.audit=null;state.confirmBackup=false
+                    }
                 })
             }
-            Text(state.progress,style=MaterialTheme.typography.bodySmall)
+            if (state.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(state.progress,style=MaterialTheme.typography.bodySmall,
+                color=if(state.failed)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
+            if (state.lastAttempt.isNotBlank()) Text("Last check · "+state.lastAttempt,style=MaterialTheme.typography.labelSmall)
+            if (state.consent && (state.backup || state.failed)) {
+                if (state.backup) {
+                    Row(verticalAlignment=Alignment.CenterVertically) {
+                        Text("Cloudflare backup",Modifier.weight(1f))
+                        Switch(checked=true,onCheckedChange={
+                            prefs.edit().remove("cloudflare_fallback_v1").apply();state.backup=false
+                        })
+                    }
+                } else if (running) {
+                    OutlinedButton(onClick={state.confirmBackup=true},enabled=!state.checking){
+                        Text("Try Cloudflare backup")
+                    }
+                }
+            }
             if(audit!=null){
                 Text("Exit IP: ${audit.ip}",fontWeight=FontWeight.Medium)
-                Text("Exit: ${audit.country} ${audit.city}")
+                Text("Exit: "+listOf(audit.country,audit.city).filter{it.isNotBlank()}.joinToString(" · ").ifBlank{"Unknown"})
                 Text("Exit timezone: ${audit.timezone.ifBlank{"Unknown"}}")
                 if(balance)Text("Balance can use different exit IPs per connection; this is one sample.",style=MaterialTheme.typography.bodySmall)
             }

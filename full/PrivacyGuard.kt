@@ -290,10 +290,11 @@ object PrivacyGuard {
         val u=uid(c,r.pkg)?:return "Protection Unavailable"
         if(u !in s.byUid)return "Protection Unavailable"
         if((r.foreground||r.screenOff)&&!screenOkay(s))return "Screen Locked · Internet Blocked"
-        if(r.foreground&&!focus.connected)return "Permission Required · Internet Blocked"
+        if(r.foreground&&!focus.connected)return "Foreground detector offline · Internet blocked even when open"
         if(r.foreground&&focus.until<=SystemClock.elapsedRealtime())return "Foreground unconfirmed · Internet Blocked"
         return if(uidAllowed(s,u))"Internet Allowed · policy" else "App in Background · Internet Blocked"
     }
+    fun systemDnsBlocks(): Long = session?.deniedSystemDns?.get() ?: 0L
     fun sessionCounters(): List<Pair<String, Long>> {
         val s = session ?: return emptyList()
         return listOf(

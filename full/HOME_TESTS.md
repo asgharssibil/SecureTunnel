@@ -31,3 +31,10 @@ for check in full/verify_*.py; do python3 "$check" "$CLIENT"; done
 4. Trigger a refresh failure while scrolled down. Check that the message is visible, can be dismissed, and contains no subscription data. Try manual and daily refresh separately.
 5. Check native and compatible engines, screen lock and return, network changes, failed connection, system VPN permission denial, Smart Guard pause and explicit release. Check warnings with lockdown and a bypass list. Follow PRIVACY_GUARD_DEVICE_TESTS.md before a release.
 6. Verify that exit checks require consent. Check the VPN handoff confirmation and cancel it. Verify the existing app upgrade path with saved profiles before publishing.
+
+## 0.13.11 candidate
+
+- The Home warning opens App Privacy Guard when a foreground-only rule exists without a connected detector. Check the selected app card for the settings shortcut. Verify off, enabled but not connected, and connected states. Returning from Settings should update both screens. No permission is granted by the app.
+- A manual exit refresh should start a new measurement without re-binding VPN controls. Check the visible progress, final result and time. A configured backup is used only if IPinfo fails on the same active VPN. The default is off. Turning off automatic checks also clears backup consent.
+- Use only a non-sensitive test profile for device checks. Confirm no request without a VPN. Change networks while checking and verify stale results disappear. Cloudflare sees the request IP if the user opts in. This backup reports only IP and country, so city and timezone may be unavailable.
+- ExitProbeTest.kt uses local fixtures. Compile it with ExitProbe.kt and the Kotlin coroutines and org.json JVM dependencies, then run io.nekohasekai.sfa.secure.ExitProbeTestKt. It does not need a network connection.

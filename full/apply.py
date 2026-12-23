@@ -158,6 +158,7 @@ box_service.write_text(s)
 
 # v0.8: Home exit audit and authoritative VPN protection status via private service binder.
 shutil.copy2(overlay / "HomePrivacy.kt", dest / "HomePrivacy.kt")
+shutil.copy2(overlay / "ExitProbe.kt", dest / "ExitProbe.kt")
 aidl = app / "src/main/aidl/io/nekohasekai/sfa/aidl/IService.aidl"
 replace(aidl, "int getStatus();", "int getStatus();\\n  int getProtectionFlags();".replace("\\n","\n"))
 binder = base / "bg/ServiceBinder.kt"

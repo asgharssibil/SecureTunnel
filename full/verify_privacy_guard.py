@@ -104,3 +104,7 @@ assert "check.await(40, TimeUnit.MILLISECONDS)" in guard
 assert "f.checking == null && f.connected" in guard
 assert "s.byUid.keys.all { uidAllowed(s,it) }" in guard
 assert "PrivacyGuard.sessionCounters()" in ui
+assert "Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES" in ui
+assert "ComponentName(this, PrivacyFocusService::class.java)" in ui
+assert "if (offline)" in ui and 'Text("Check again")' in ui
+assert "Foreground detector offline" in guard

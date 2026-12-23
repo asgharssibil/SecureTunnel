@@ -146,7 +146,11 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     var showEnergy by remember{mutableStateOf(false)}
     var page by rememberSaveable { mutableStateOf(HomePage.HOME) }
     BackHandler(enabled = page != HomePage.HOME) { page = page.back() }
-    var guardCount by remember{mutableIntStateOf(PrivacyGuard.rules(ctx).size)}
+    var guardRules by remember { mutableStateOf(PrivacyGuard.rules(ctx)) }
+    val guardCount = guardRules.size
+    var detectorOnline by remember { mutableStateOf(PrivacyGuard.detectorConnected()) }
+    val needsForeground = guardRules.any { it.foreground }
+    fun openGuard() { ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java)) }
     var energyMode by remember{mutableStateOf(EnergyPolicy.mode(ctx))}
     var busy by remember{mutableStateOf(false)}
     var message by rememberSaveable { mutableStateOf("") }
@@ -182,7 +186,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     val selectedSub=subs.firstOrNull{it.profileId==ui.selectedProfileId}
     LaunchedEffect(status) {
         groupsVm.updateServiceStatus(status)
-        guardCount=PrivacyGuard.rules(ctx).size
+        guardRules=PrivacyGuard.rules(ctx)
     }
     LaunchedEffect(ui.selectedProfileId,status,revision) {
         subs=store.list()
@@ -230,6 +234,12 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
     }
     val visible = foreground && resumed && interactive
+    LaunchedEffect(visible, needsForeground) {
+        if (visible && needsForeground) while (isActive) {
+            detectorOnline = PrivacyGuard.detectorConnected()
+            delay(1000)
+        }
+    }
     LaunchedEffect(status,ui.selectedProfileId,revision,busy,visible){
         loadedProfile=-1L;amneziaHealth=JSONObject();nativeRxRate=0L;nativeTxRate=0L
         var lastTag="";var lastRx=0L;var lastTx=0L;var lastAt=0L
@@ -256,7 +266,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     // Returning from subscription management must reload selection and metadata.
     DisposableEffect(owner) {
         val observer=androidx.lifecycle.LifecycleEventObserver { _,event ->
-            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { dashboard.reloadSecureProfiles(); subs=store.list(); guardCount=PrivacyGuard.rules(ctx).size; revision++ }
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME) { dashboard.reloadSecureProfiles(); subs=store.list(); guardRules=PrivacyGuard.rules(ctx); revision++ }
         }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
@@ -307,7 +317,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
             },
             actions = {
                 if (page == HomePage.HOME) {
-                    IconButton(onClick = { ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java)) }) {
+                    IconButton(onClick = ::openGuard) {
                         Icon(Icons.Default.Shield, "App Privacy Guard")
                     }
                     IconButton(onClick = { showAdd = true }, enabled = !busy && !transition) {
@@ -376,6 +386,17 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                                 }
                             }
                         }
+                        if (needsForeground && !detectorOnline) item {
+                            Surface(onClick = ::openGuard, shape = MaterialTheme.shapes.medium,
+                                color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(14.dp)) {
+                                    Text("App Privacy Guard needs attention", fontWeight = FontWeight.Bold)
+                                    Text(if (running) "Foreground-only apps are blocked even when open. Tap to check Accessibility."
+                                        else "Foreground detection is offline. Tap to check Accessibility.",
+                                        style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
                         if (privacy.guarded) item {
                             OutlinedButton(onClick = { privacy.releaseDialog=true }, modifier = Modifier.fillMaxWidth()) {
                                 Text("Release local guard")
@@ -431,7 +452,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                                     page = HomePage.PROTECTION
                                 }
                                 HomeRow(Icons.Default.Security, "App Privacy Guard", "$guardCount apps selected") {
-                                    ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java))
+                                    openGuard()
                                 }
                                 HomeRow(Icons.AutoMirrored.Filled.AltRoute, "Split Tunneling",
                                     if (privacy.splitEnabled) "Enabled" else "Off") {

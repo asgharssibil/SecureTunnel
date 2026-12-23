@@ -2,6 +2,7 @@ package io.nekohasekai.sfa.secure
 
 import android.Manifest
 import android.content.Intent
+import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import io.nekohasekai.sfa.vendor.PackageQueryManager
@@ -57,6 +58,13 @@ class PrivacyGuardActivity:ComponentActivity(){
             "IP location" to "VPN exit IP may reveal approximate location",
         )
     }
+    // A configured switch is not proof of a bound service. Only the callback
+    // maintained by PrivacyFocusService can authorize foreground traffic.
+    private fun detectorConfigured(): Boolean? = runCatching {
+        val expected = ComponentName(this, PrivacyFocusService::class.java)
+        Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
+            ?.splitToSequence(':')?.any { ComponentName.unflattenFromString(it) == expected }
+    }.getOrNull()
     private fun appSettings(pkg:String)=startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+pkg)))
     @OptIn(ExperimentalMaterial3Api::class)
     @Composable private fun Screen(){
@@ -77,14 +85,34 @@ class PrivacyGuardActivity:ComponentActivity(){
         var vpnStatus by remember{mutableStateOf<Int?>(null)}
         var flags by remember{mutableIntStateOf(-1)}
         var routes by remember{mutableStateOf<Map<String,Int>>(emptyMap())}
-        var detector by remember{mutableStateOf(false)}
+        var observing by remember { mutableStateOf(false) }
+        var detector by remember{mutableStateOf(PrivacyGuard.detectorConnected())}
+        var configured by remember { mutableStateOf(detectorConfigured()) }
+        val detectorStatus = when {
+            detector -> "Foreground detector connected"
+            configured == true -> "Accessibility enabled · detector disconnected"
+            configured == false -> "SecureTunnel Accessibility is off"
+            else -> "Foreground detector disconnected"
+        }
+        fun refreshDetector() {
+            detector = PrivacyGuard.detectorConnected()
+            configured = detectorConfigured()
+        }
+        fun openAccessibility() {
+            runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                .onFailure { message = "Open Android Settings → Accessibility → Installed apps." }
+        }
         var tick by remember{mutableIntStateOf(0)}
         var diagnostics by remember{mutableStateOf(false)}
         var showGuide by remember{mutableStateOf(false)}
         val owner=androidx.lifecycle.compose.LocalLifecycleOwner.current
         DisposableEffect(owner){
             val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
-                if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)refreshApps++
+                when (event) {
+                    androidx.lifecycle.Lifecycle.Event.ON_RESUME -> { observing=true; refreshDetector(); refreshApps++ }
+                    androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> observing=false
+                    else -> Unit
+                }
             }
             owner.lifecycle.addObserver(observer)
             onDispose{owner.lifecycle.removeObserver(observer)}
@@ -112,12 +140,18 @@ class PrivacyGuardActivity:ComponentActivity(){
             catch(e:Exception){failed=true}
             finally{loading=false}
         }
-        LaunchedEffect(saved){
-            while(true){
+        LaunchedEffect(observing) {
+            while (observing) {
+                val connected = PrivacyGuard.detectorConnected()
+                if (connected != detector) refreshDetector()
+                delay(500)
+            }
+        }
+        LaunchedEffect(saved,observing){
+            while(observing){
                 vpnStatus=QuickRouting.serviceStatus(this@PrivacyGuardActivity)
                 flags=QuickRouting.protection(this@PrivacyGuardActivity)
                 routes=if(vpnStatus==Status.Started.ordinal)QuickRouting.actualRoutes(this@PrivacyGuardActivity,saved.map{it.pkg}.toSet()) else emptyMap()
-                detector=PrivacyGuard.detectorConnected()
                 tick++;delay(1000)
             }
         }
@@ -201,7 +235,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                 OutlinedTextField(query,{query=it},label={Text("Search installed apps")},singleLine=true,modifier=Modifier.fillMaxWidth())
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Text("${draft.size} selected · ${shown.size} shown",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
-                    TextButton(onClick={refreshApps++},enabled=!loading){Text("Refresh")}
+                    TextButton(onClick={refreshDetector();refreshApps++},enabled=!loading){Text("Rescan")}
                     TextButton(onClick={showAll=!showAll}){Text(if(showAll)"Hide system" else "Show all")}
                 }
                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -217,25 +251,27 @@ class PrivacyGuardActivity:ComponentActivity(){
                 }
                 if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(loading)LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(failed)Text("App list could not be refreshed. Tap Refresh.",color=MaterialTheme.colorScheme.error)
+                if(failed)Text("App list could not be refreshed. Tap Rescan.",color=MaterialTheme.colorScheme.error)
                 LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                     item{
                         ElevatedCard(Modifier.fillMaxWidth()){
                             Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                                 Row(verticalAlignment=Alignment.CenterVertically){
-                                    Text(if(detector)"Foreground detector connected" else "Foreground detector permission required",Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,fontWeight=FontWeight.Medium)
+                                    Text(detectorStatus,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium,
+                                        color=if(!detector && saved.any { it.foreground }) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight=FontWeight.Medium)
                                     TextButton(onClick={showSetup=!showSetup}){Text(if(showSetup)"Hide" else "Setup")}
                                 }
                                 if (!detector && saved.any { it.foreground }) {
                                     Text("Foreground-only apps stay blocked even when open until detection reconnects.", color=MaterialTheme.colorScheme.error)
-                                    TextButton(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))}) { Text("Open Accessibility") }
+                                    TextButton(onClick={openAccessibility()}) { Text("Open Accessibility") }
                                 }
                                 if(flags<0||flags and 2==0)Text("System lockdown not confirmed",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                                 if(showSetup){
                                 Text("Foreground-only Internet",style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
                                 Text("Selected apps are forced into the current VPN. Only the focused application can send and receive attributable traffic; Recents, the notification shade and unknown windows block access. Guarded UID packets are dropped in both directions. No root.")
-                                Text(if(detector)"Foreground detector connected" else "Permission Required · foreground detector unavailable",fontWeight=FontWeight.Medium)
-                                OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Enable foreground detection")}
+                                Text(detectorStatus,fontWeight=FontWeight.Medium)
+                                OutlinedButton(onClick={openAccessibility()},modifier=Modifier.fillMaxWidth()){Text("Enable foreground detection")}
                                 Text("Enable SecureTunnel Privacy Guard in Accessibility. Only focused package identity is read; no text, typing, notifications, UI actions or remote reporting.",style=MaterialTheme.typography.bodySmall)
                                 Text(if(flags>=0&&flags and 2!=0)"Android Lockdown enabled · Bypass may be blocked" else "System Lockdown not confirmed. If VPN stops, per-app protection cannot be guaranteed.",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                                 OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_VPN_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Always-on VPN / Lockdown")}
@@ -256,7 +292,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 if(showGuide){
                                     Text("1. Enable foreground detection",fontWeight=FontWeight.SemiBold)
                                     Text("Open Accessibility, then Installed apps (or Downloaded apps), then SecureTunnel Privacy Guard. Turn the main switch On. Confirm the system prompt. The shortcut switch is optional and can remain Off.")
-                                    OutlinedButton(onClick={startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))},modifier=Modifier.fillMaxWidth()){Text("Open Accessibility")}
+                                    OutlinedButton(onClick={openAccessibility()},modifier=Modifier.fillMaxWidth()){Text("Open Accessibility")}
                                     Text("2. If Android denies access",fontWeight=FontWeight.SemiBold)
                                     Text("On Android 13 and later, sideloaded APKs can have Restricted Settings. On Samsung, open Settings > Apps > SecureTunnel, tap the three-dot menu in App info, choose Allow restricted settings if available, and confirm with your device credentials. Then return to Accessibility and enable the main switch.")
                                     Text("If the menu is missing or your device administrator blocks access, do not disable device security or uninstall the app. Foreground-only Internet cannot operate until the detector is available.",style=MaterialTheme.typography.bodySmall)
@@ -308,8 +344,26 @@ class PrivacyGuardActivity:ComponentActivity(){
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Require VPN Connection",Modifier.weight(1f));Switch(true,{},enabled=false)}
                                     Row(verticalAlignment=Alignment.CenterVertically){Text("Location Permission Check",Modifier.weight(1f));Switch(rule.location,{change(rule.copy(location=it))},enabled=editable)}
                                     Text("Live Protection Status",fontWeight=FontWeight.SemiBold)
-                                    val live=remember(tick,old,rule,vpn,routes){if(old!=rule)"Pending save" else PrivacyGuard.appStatus(this@PrivacyGuardActivity,rule,routes[a.pkg]?:-1,vpn)}
-                                    Text(live,color=MaterialTheme.colorScheme.primary)
+                                    val live=remember(tick,old,rule,vpn,routes,detector){if(old!=rule)"Pending save" else PrivacyGuard.appStatus(this@PrivacyGuardActivity,rule,routes[a.pkg]?:-1,vpn)}
+                                    val offline = rule.foreground && !detector
+                                    Text(live, color = if (live.startsWith("Internet Allowed")) MaterialTheme.colorScheme.primary
+                                        else if (offline || live.contains("Unavailable")) MaterialTheme.colorScheme.error
+                                        else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    if (offline) {
+                                        Surface(shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.errorContainer) {
+                                            Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                                                Text(detectorStatus, fontWeight=FontWeight.SemiBold)
+                                                Text(if (configured == true)
+                                                    "Turn SecureTunnel Privacy Guard off and back on in Android Accessibility, then return here."
+                                                else "In Android Accessibility → Installed apps, turn on SecureTunnel Privacy Guard. Use the main switch. The shortcut alone is insufficient.",
+                                                    style=MaterialTheme.typography.bodyMedium)
+                                                Text("Location permission is unrelated. Switching off foreground-only access and saving allows background traffic while unlocked.",
+                                                    style=MaterialTheme.typography.bodySmall)
+                                                Button(onClick={openAccessibility()},modifier=Modifier.fillMaxWidth()){Text("Open Accessibility")}
+                                                TextButton(onClick={refreshDetector(); message = if(detector) "Foreground detector connected" else "Still disconnected. Check the main Accessibility switch."}) { Text("Check again") }
+                                            }
+                                        }
+                                    }
                                     if (old == rule && vpn && rule.foreground) {
                                         Text("Opening this screen moves the other app to the background. Check the last session below.", style=MaterialTheme.typography.bodySmall)
                                         val evidence = remember(tick, a.pkg) { PrivacyGuard.diagnostics(this@PrivacyGuardActivity, a.pkg) }
@@ -363,7 +417,7 @@ class PrivacyGuardActivity:ComponentActivity(){
             text = { Text("Without a connected detector, foreground-only apps lose Internet even when open. Enable SecureTunnel Privacy Guard in Accessibility, then return and save. Existing protection stays in place.") },
             confirmButton = { TextButton(onClick = {
                 confirm = false
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                openAccessibility()
             }) { Text("Open Accessibility") } },
             dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
         )

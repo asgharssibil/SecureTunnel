@@ -10,7 +10,9 @@ assert main.count("onSizeChanged { measuredStatusOverlay = it.height }")==2
 assert "Modifier.fillMaxSize().padding(bottom = settingsOverlaySpace)" in main
 assert settings.index("top = scaffoldPadding.calculateTopPadding()") < settings.index(".verticalScroll(rememberScrollState())")
 assert "PrivacyGuardActivity::class.java" in settings
-assert home.count("PrivacyGuardActivity::class.java")==2
+assert 'fun openGuard() { ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java)) }' in home
+assert 'IconButton(onClick = ::openGuard)' in home
+assert 'if (needsForeground && !detectorOnline) item' in home and 'Surface(onClick = ::openGuard' in home
 controls=(base/"secure/HomeControls.kt").read_text()
 state=(base/"secure/HomeState.kt").read_text()
 landing=home.split("HomePage.HOME -> {",1)[1].split("HomePage.TOOLS -> {",1)[0]
@@ -34,3 +36,12 @@ assert 'verticalScroll(rememberScrollState())' in home
 assert 'ActionNotice(message)' in (base/"secure/SubscriptionActivity.kt").read_text()
 assert 'enabled=running && state.consent' in (base/"secure/HomePrivacy.kt").read_text()
 print("Home, tools, feedback and Settings wiring passed. Check layout on Android separately.")
+privacy=(base/"secure/HomePrivacy.kt").read_text()
+probe=(base/"secure/ExitProbe.kt").read_text()
+assert "n.openConnection(url)" in privacy and "activeTunnel(cm) == n" in privacy
+assert "state.exitRequest++" in privacy and "!state.checking" in privacy
+assert "state.backup &&" in privacy and "state.consent && sameVpn()" in privacy
+assert "state.confirmBackup=true" in privacy
+assert "instanceFollowRedirects = false" in probe and "withTimeoutOrNull" in probe
+assert "Exit check unavailable. Tap Refresh" not in privacy
+assert not (base/"secure/ExitProbeTest.kt").exists()
