@@ -148,7 +148,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     BackHandler(enabled = page != HomePage.HOME) { page = page.back() }
     var guardRules by remember { mutableStateOf(PrivacyGuard.rules(ctx)) }
     val guardCount = guardRules.size
-    var detectorOnline by remember { mutableStateOf(PrivacyGuard.detectorConnected()) }
+    val detectorOnline by PrivacyGuard.detectorState.collectAsState()
     val needsForeground = guardRules.any { it.foreground }
     fun openGuard() { ctx.startActivity(Intent(ctx,PrivacyGuardActivity::class.java)) }
     var energyMode by remember{mutableStateOf(EnergyPolicy.mode(ctx))}
@@ -234,13 +234,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         }
     }
     val visible = foreground && resumed && interactive
-    LaunchedEffect(visible, needsForeground) {
-        if (visible && needsForeground) while (isActive) {
-            detectorOnline = PrivacyGuard.detectorConnected()
-            delay(1000)
-        }
-    }
-    LaunchedEffect(status,ui.selectedProfileId,revision,busy,visible){
+    LaunchedEffect(status,ui.selectedProfileId,revision,busy,visible,energyMode){
         loadedProfile=-1L;amneziaHealth=JSONObject();nativeRxRate=0L;nativeTxRate=0L
         var lastTag="";var lastRx=0L;var lastTx=0L;var lastAt=0L
         if(visible&&running&&!busy)while(isActive){
@@ -260,7 +254,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                 nativeTxRate=(tx-lastTx).coerceAtLeast(0)*1000/elapsed
             }else{nativeRxRate=0;nativeTxRate=0}
             lastTag=tag;lastRx=rx;lastTx=tx;lastAt=now
-            delay(2000)
+            delay(when (energyMode) { EnergyMode.SAVER -> 8000L; EnergyMode.SMART -> 4000L; else -> 2000L })
         }
     }
     // Returning from subscription management must reload selection and metadata.
@@ -309,7 +303,18 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
     }
     OverrideTopBar {
         TopAppBar(
-            title = { Text(page.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Bold) },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (page == HomePage.HOME) {
+                        Surface(shape=RoundedCornerShape(12.dp), color=Color(0xFF102650)) {
+                            Icon(androidx.compose.ui.res.painterResource(io.nekohasekai.sfa.R.drawable.tunnel_mark),
+                                null, tint=Color.Unspecified,modifier=Modifier.size(36.dp))
+                        }
+                        Spacer(Modifier.width(10.dp))
+                    }
+                    Text(page.title, maxLines=1,overflow=TextOverflow.Ellipsis,fontWeight=FontWeight.Bold)
+                }
+            },
             navigationIcon = {
                 if (page != HomePage.HOME) IconButton(onClick = { page = page.back() }) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
@@ -352,7 +357,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
         singleNative -> nativeLatency?.let { "$it ms · VPN test" } ?: nativeTestStatus
         actualAmnezia && !awgVerified -> "No recent handshake"
         running -> actualDelay?.let { "$it ms · URL test" }.orEmpty()
-        privacy.guarded -> "No VPN server · local blocking is on"
+        privacy.guarded -> "VPN server off · local blocking is on"
         privacy.physicalOnline == true -> "Direct Internet access may be available"
         else -> ""
     }
@@ -381,7 +386,8 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                                 when (action) {
                                     HomeAction.ADD -> showAdd = true
                                     HomeAction.CHOOSE -> showProfiles = true
-                                    HomeAction.CONNECT, HomeAction.DISCONNECT -> dashboard.toggleService()
+                                    HomeAction.CONNECT -> dashboard.toggleService()
+                                    HomeAction.DISCONNECT -> ctx.startActivity(DisconnectActivity.intent(ctx))
                                     HomeAction.WAIT -> Unit
                                 }
                             }
@@ -410,7 +416,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                             }
                         }
                         if (ui.profiles.isNotEmpty()) item {
-                            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surfaceContainerLow)) {
                                 HomeRow(Icons.Default.FolderOpen, "Profile",
                                     ui.selectedProfileName ?: "Choose a profile", !busy && !transition) {
                                     showProfiles = true
@@ -441,7 +447,7 @@ fun SecureHome(status:Status, dashboard:DashboardViewModel) {
                             OutlinedButton(onClick = { page = HomePage.TOOLS }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.Tune, null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Tools & diagnostics")
+                                Text("Connection tools")
                             }
                         }
                     }

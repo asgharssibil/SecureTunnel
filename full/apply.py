@@ -1296,3 +1296,164 @@ replace(box_service, "    private suspend fun savePausedPrivacyRules(json: Strin
     }
 
     private suspend fun savePausedPrivacyRules(json: String): String = engineLock.withLock {''')
+
+# Manual stops share an in-process session bound to the displayed VPN generation.
+shutil.copy2(overlay / "DisconnectActivity.kt", dest / "DisconnectActivity.kt")
+replace(manifest,'<activity android:name=".secure.PrivacyGuardActivity"', '''<activity android:name=".secure.DisconnectActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@style/AppTheme.Translucent" />
+        <activity android:name=".secure.PrivacyGuardActivity"''')
+replace(box_service, 'import io.nekohasekai.sfa.secure.SmartGuardPolicy', '''import io.nekohasekai.sfa.secure.SmartGuardPolicy
+import io.nekohasekai.sfa.secure.StopRoutes
+import io.nekohasekai.sfa.secure.StopOptions''')
+replace(box_service, '        fun stop() {', '''        // Activity and services run in the same process, on the main thread.
+        private var activeBox: BoxService? = null
+        internal fun stopOptions(): StopOptions? = activeBox?.manualStopOptions()
+
+        fun stop() {''')
+replace(box_service,'        vpnRevoked = false\n        status.value = Status.Starting','        activeBox = this\n        vpnRevoked = false\n        status.value = Status.Starting')
+replace(box_service,'    internal fun onDestroy() {','    internal fun onDestroy() {\n        if (activeBox === this) activeBox = null')
+replace(box_service, '''    @OptIn(DelicateCoroutinesApi::class)
+    private fun stopService(force: Boolean = false) {''','''    private fun manualStopOptions(): StopOptions? {
+        if (status.value != Status.Started || vpnRevoked || privacyEditInProgress) return null
+        val vpn = service as? VPNService
+        val generation = engineGeneration
+        val routes = vpn?.stopRoutes()
+        val locked = android.os.Build.VERSION.SDK_INT >= 29 && vpn?.isLockdownEnabled() == true
+        return StopOptions(routes, locked) { keep ->
+            if (activeBox !== this || status.value != Status.Started || vpnRevoked ||
+                privacyEditInProgress || engineGeneration != generation ||
+                (keep && (routes == null || vpn?.stopRoutes() != routes))) false
+            else {
+                stopService(force = !keep, selectedRoutes = if (keep) routes else null)
+                true
+            }
+        }
+    }
+
+    @OptIn(DelicateCoroutinesApi::class)
+    private fun stopService(force: Boolean = false, selectedRoutes: StopRoutes? = null) {''')
+replace(box_service,'''        loadedProfileId = -1L
+        status.value = Status.Stopping
+        val vpn = service as? VPNService
+        PrivacyGuard.pause()
+        if (!force && vpn != null && (SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service))) {''','''        status.value = Status.Stopping
+        val vpn = service as? VPNService
+        if (!force && vpn != null && (selectedRoutes != null || SmartGuardPolicy.mode(service) == GuardMode.SMART || PrivacyGuard.enabled(service))) {''')
+replace(box_service,'''                        vpn.establishSmartGuard()
+                    } catch (e: Exception) {''','''                        check(!vpnRevoked && (selectedRoutes == null || vpn.stopRoutes() == selectedRoutes))
+                        vpn.establishSmartGuard(selectedRoutes = selectedRoutes)
+                    } catch (e: Exception) {
+                        if (vpnRevoked) {
+                            stopAndAlert(Alert.CreateService, "VPN permission revoked")
+                            return@withLock
+                        }''')
+replace(box_service,'''                    guardPaused = true
+                    closeEngineForGuard()''','''                    loadedProfileId = -1L
+                    PrivacyGuard.pause()
+                    guardPaused = true
+                    closeEngineForGuard()''')
+replace(box_service,'''            return
+        }
+        if (receiverRegistered) {
+            service.unregisterReceiver(receiver)
+            receiverRegistered = false
+        }
+        notification.close()''','''            return
+        }
+        loadedProfileId = -1L
+        PrivacyGuard.pause()
+        if (receiverRegistered) {
+            service.unregisterReceiver(receiver)
+            receiverRegistered = false
+        }
+        notification.close()''')
+replace(vpn_service,'import io.nekohasekai.sfa.secure.PrivacyGuard','import io.nekohasekai.sfa.secure.PrivacyGuard\nimport io.nekohasekai.sfa.secure.StopRoutes')
+replace(vpn_service,'''    @Synchronized
+    fun establishSmartGuard(additionalGuardPackages: Set<String> = emptySet(), fullCapture: Boolean = false) {''','''    private var heldRoutes: StopRoutes? = null
+
+    internal fun stopRoutes(): StopRoutes {
+        val route = routeSnapshot
+        if (route == null || !route.autoRoute) return StopRoutes(false, emptySet())
+        return if (route.allowed.isNotEmpty()) StopRoutes(true, route.allowed + packageName)
+        else StopRoutes(false, route.excluded - packageName)
+    }
+
+    @Synchronized
+    internal fun establishSmartGuard(additionalGuardPackages: Set<String> = emptySet(), fullCapture: Boolean = false,
+                                    selectedRoutes: StopRoutes? = null) {''')
+replace(vpn_service,'''        if (!fullCapture && Settings.perAppProxyEnabled) {''','''        val selected = when {
+            fullCapture -> StopRoutes(false, emptySet())
+            selectedRoutes != null -> selectedRoutes
+            additionalGuardPackages.isNotEmpty() -> heldRoutes
+            else -> null
+        }?.protect(PrivacyGuard.guardedPackages(this) + additionalGuardPackages)
+        if (selected != null) {
+            if (selected.include) {
+                for (pkg in selected.apps + packageName) builder.addAllowedApplication(pkg)
+            } else {
+                for (pkg in selected.apps - packageName) builder.addDisallowedApplication(pkg)
+            }
+        } else if (!fullCapture && Settings.perAppProxyEnabled) {''')
+replace(vpn_service,'        guardFd = next','        heldRoutes = selected\n        guardFd = next')
+replace(vpn_service,'        guardFd = null','        heldRoutes = null\n        guardFd = null')
+prompt='io.nekohasekai.sfa.secure.DisconnectActivity'
+for _ in range(2):
+    replace(main, 'dashboardViewModel.toggleService()',f'startActivity({prompt}.intent(this@MainActivity))')
+replace(base/'ui/ShortcutActivity.kt', 'Status.Started -> BoxService.stop()', f'Status.Started -> startActivity({prompt}.intent(this))')
+replace(base/'bg/TileService.kt', 'Status.Started -> BoxService.stop()', f'''Status.Started -> if (android.os.Build.VERSION.SDK_INT >= 34) {{
+                startActivityAndCollapse({prompt}.pending(this))
+            }} else {{
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse({prompt}.intent(this).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }}''')
+replace(notifier, '''PendingIntent.getBroadcast(
+                            service,
+                            0,
+                            Intent(Action.SERVICE_CLOSE).setPackage(service.packageName),
+                            flags,
+                        )''',prompt+'.pending(service)')
+
+# Do not subscribe to live traffic updates while the screen is asleep.
+replace(notifier, '''            commandClient.connect()
+            withContext(Dispatchers.Main) {
+                registerReceiver()
+            }''','''            withContext(Dispatchers.Main) {
+                registerReceiver()
+                if (service.getSystemService(android.os.PowerManager::class.java)?.isInteractive == true) commandClient.connect()
+            }''')
+replace(notifier,'    override fun updateStatus(status: StatusMessage) {','''    private var lastContent = ""
+    override fun updateStatus(status: StatusMessage) {''')
+replace(notifier,'        Application.notificationManager.notify(','''        if (content == lastContent) return
+        lastContent = content
+        Application.notificationManager.notify(''')
+replace(notifier,'        service.startForeground(\n            notificationId,','        lastContent = ""\n        service.startForeground(\n            notificationId,')
+
+# Cohesive light/dark palette for the shell and all Compose screens.
+def palette(dark):
+    colors = {
+        "primary": ("2156BF","AFC9FF"), "onPrimary": ("FFFFFF","092D64"),
+        "primaryContainer": ("DEEAFF","213D6B"), "onPrimaryContainer": ("143C86","DBE9FF"),
+        "secondary": ("006B62","63E0CB"), "onSecondary": ("FFFFFF","063C38"),
+        "secondaryContainer": ("C9F5EC","144A46"), "onSecondaryContainer": ("004A40","A3F4E7"),
+        "tertiary": ("504AB1","C4C1FF"), "onTertiary": ("FFFFFF","292270"),
+        "tertiaryContainer": ("E5E3FF","393478"), "onTertiaryContainer": ("241C62","E4E2FF"),
+        "background": ("F2F6FC","080F20"), "onBackground": ("102049","EFF4FF"),
+        "surface": ("F2F6FC","080F20"), "onSurface": ("102049","EFF4FF"),
+        "surfaceVariant": ("DFE8F7","273953"), "onSurfaceVariant": ("4D607B","BCCBE3"),
+        "surfaceContainerLowest": ("FFFFFF","060C19"), "surfaceContainerLow": ("FFFFFF","111F37"),
+        "surfaceContainer": ("EAF0FB","162842"), "surfaceContainerHigh": ("E4ECFA","1B304C"),
+        "surfaceContainerHighest": ("DEE8F9","213754"), "surfaceTint": ("2156BF","AFC9FF"),
+        "outline": ("6B7E9A","8B9FBE"), "outlineVariant": ("CDD9ED","324662"),
+        "inverseSurface": ("152A4D","DDE9FF"), "inverseOnSurface": ("EDF3FF","102049"),
+        "inversePrimary": ("AFC9FF","2156BF")
+    }
+    return '\n'.join(f'        {key} = Color(0xFF{pair[int(dark)]}),' for key,pair in colors.items())
+for mode in ('light', 'dark'):
+    source = theme.read_text()
+    start = source.index(mode+'ColorScheme(\n')+len(mode+'ColorScheme(\n')
+    end = source.index('    )', start)
+    theme.write_text(source[:start]+palette(mode=='dark')+'\n'+source[end:])
+for old,new in ((8,12),(12,18),(16,24)):
+    shape_file = base / "compose/theme/Shape.kt"
+    if shape_file.exists():
+        key = {8:"small",12:"medium",16:"large"}[old]
+        replace(shape_file, f'{key} = RoundedCornerShape({old}.dp)', f'{key} = RoundedCornerShape({new}.dp)')

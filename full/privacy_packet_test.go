@@ -5,6 +5,7 @@ import(
  "net/netip"
  "sync/atomic"
  "testing"
+ "time"
 )
 type testClassifier struct{open atomic.Bool}
 func(c *testClassifier) ClassifyFlow(_ int32,_ string,_ int32,_ string,_ int32)int32{if c.open.Load(){return 12345};return DeniedGuarded}
@@ -51,4 +52,26 @@ func TestGuardAndRevocation(t *testing.T){
 }
 func FuzzParsePacket(f *testing.F){
  f.Add(udp4());f.Add([]byte{});f.Fuzz(func(t *testing.T,p []byte){ParsePacket(p,false);ParsePacket(p,true)})
+}
+
+func TestSweepSleepsAndRearms(t *testing.T) {
+ c:=&testClassifier{}
+ c.open.Store(true)
+ SetClassifier(c)
+ defer SetClassifier(nil)
+ s:=current.Load()
+ sweeping:=func()bool{s.mu.Lock();defer s.mu.Unlock();return s.sweeping}
+ if sweeping(){t.Fatal("sweep started without associations")}
+ f,_:=ParsePacket(udp4(),false)
+ for i:=0;i<2;i++{
+  c.open.Store(true)
+  closer:=&testCloser{}
+  release,ok:=Track(f,closer)
+  if !ok||!sweeping(){t.Fatal("sweep did not start")}
+  c.open.Store(false)
+  deadline:=time.Now().Add(4*time.Second)
+  for sweeping()&&time.Now().Before(deadline){time.Sleep(10*time.Millisecond)}
+  if !closer.closed.Load()||sweeping(){t.Fatal("idle sweep or revocation failed")}
+  release()
+ }
 }

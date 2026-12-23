@@ -48,7 +48,7 @@ import java.util.TimeZone
 class PrivacyActivity : ComponentActivity() {
     private val navy get() = SecureAppearance.background(this)
     private val panel get() = SecureAppearance.panel(this)
-    private val mint get() = if(SecureAppearance.isDark(this))Color.rgb(97,230,192) else Color.rgb(0,113,88)
+    private val mint get() = if(SecureAppearance.isDark(this))Color.rgb(99,224,203) else Color.rgb(33,86,191)
     private val muted get() = if(SecureAppearance.isDark(this))Color.rgb(167,185,208) else Color.rgb(71,90,110)
     private lateinit var root: LinearLayout
     private lateinit var result: TextView

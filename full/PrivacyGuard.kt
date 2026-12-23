@@ -125,6 +125,7 @@ object PrivacyGuard {
         val power=context.getSystemService(PowerManager::class.java)
         val keyguard=context.getSystemService(KeyguardManager::class.java)
         val connectivity=context.getSystemService(ConnectivityManager::class.java)
+        val foregroundApps = byUid.values.flatten().filter { it.foreground }.map { it.pkg }.toSet()
         val missingOwner = AtomicLong()
         val deniedSystemDns = AtomicLong()
         val deniedSystemOther = AtomicLong()
@@ -167,6 +168,7 @@ object PrivacyGuard {
     fun invalidateFocus(connected:Boolean){
         val old=focus
         focus=Focus(old.pkg,0,connected)
+        bound.value = connected
         if(!connected){observeExit(old.pkg);focus=Focus(null,0,false)}
         old.checking?.countDown()
     }
@@ -181,9 +183,13 @@ object PrivacyGuard {
             }
         }
     }
+    private val bound = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val detectorState: kotlinx.coroutines.flow.StateFlow<Boolean> get() = bound
+    @Volatile internal var refreshSession: (() -> Unit)? = null
     fun detectorConnected()=focus.connected
     fun needsDetector(c:Context)=rules(c).any{it.foreground}
-    fun detectorActive()=session?.byUid?.values?.any{rs->rs.any{it.foreground}}==true
+    fun detectorActive() = session?.let { it.ready && it.foregroundApps.isNotEmpty() } == true
+    fun needsRenewal() = focus.pkg?.let { session?.foregroundApps?.contains(it) } == true
     private fun screenOkay(s:Session)=runCatching{s.power.isInteractive&&!s.keyguard.isKeyguardLocked}.getOrDefault(false)
     private fun uidAllowed(s:Session,u:Int):Boolean{
         if(session!==s||!s.ready)return false
@@ -215,7 +221,10 @@ object PrivacyGuard {
             d.delay.set((SystemClock.elapsedRealtime()-exit).coerceAtLeast(0))
         }
     }
-    fun pause(){session?.ready=false}
+    fun pause(){
+        session?.ready=false
+        refreshSession?.invoke()
+    }
     fun clear(){
         pause();session=null
         Libbox.securePrivacySetClassifier(null)
@@ -281,6 +290,7 @@ object PrivacyGuard {
         val s=session?:return
         require(stats().optLong("active_filters",0)>0){"Privacy Guard: packet gate unavailable"}
         s.ready=true
+        refreshSession?.invoke()
     }
     fun isReady()=session?.ready==true&&stats().optLong("active_filters",0)>0
     fun appStatus(c:Context,r:PrivacyRule,route:Int,vpn:Boolean):String {

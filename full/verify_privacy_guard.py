@@ -108,3 +108,7 @@ assert "Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES" in ui
 assert "ComponentName(this, PrivacyFocusService::class.java)" in ui
 assert "if (offline)" in ui and 'Text("Check again")' in ui
 assert "Foreground detector offline" in guard
+assert "setupNeeded = true" in ui and "Open App info" in ui and "stateSaver=draftSaver" in ui
+assert "Intent.ACTION_SCREEN_OFF" in focus and "Intent.ACTION_USER_PRESENT" in focus
+assert "!PrivacyGuard.detectorActive()" in focus and "PrivacyGuard.needsRenewal()" in focus
+assert "PrivacyGuard.detectorState.collectAsState()" in ui

@@ -18,9 +18,9 @@ object SecureAppearance {
     fun mode(c:Context)=prefs(c).getString(KEY,"system")?.takeIf{it in listOf("system","light","dark")}?:"system"
     fun set(c:Context,v:String){require(v in listOf("system","light","dark"));prefs(c).edit().putString(KEY,v).apply()}
     fun isDark(c:Context)=when(mode(c)){"light"->false;"dark"->true;else->c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK==Configuration.UI_MODE_NIGHT_YES}
-    fun foreground(c:Context)=if(isDark(c))Color.WHITE else Color.rgb(16,35,55)
-    fun background(c:Context)=if(isDark(c))Color.rgb(11,18,32) else Color.rgb(245,248,252)
-    fun panel(c:Context)=if(isDark(c))Color.rgb(22,34,53) else Color.WHITE
+    fun foreground(c:Context)=if(isDark(c))Color.WHITE else Color.rgb(16,32,73)
+    fun background(c:Context)=if(isDark(c))Color.rgb(8,15,32) else Color.rgb(242,246,252)
+    fun panel(c:Context)=if(isDark(c))Color.rgb(17,31,55) else Color.WHITE
     @Composable fun observe():String{
         val c=LocalContext.current
         var value by remember(c){mutableStateOf(mode(c))}

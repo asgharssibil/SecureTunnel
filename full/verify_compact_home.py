@@ -19,7 +19,7 @@ landing=home.split("HomePage.HOME -> {",1)[1].split("HomePage.TOOLS -> {",1)[0]
 assert 'ConnectionControl(action, title, detail, running)' in landing
 assert 'HomeAction.CHOOSE -> showProfiles = true' in landing
 assert 'HomeAction.ADD -> showAdd = true' in landing
-assert 'HomeAction.CONNECT, HomeAction.DISCONNECT -> dashboard.toggleService()' in landing
+assert 'HomeAction.DISCONNECT -> ctx.startActivity(DisconnectActivity.intent(ctx))' in landing
 assert 'status == Status.Started -> HomeAction.DISCONNECT' in state
 assert 'BackHandler(enabled = page != HomePage.HOME)' in home
 assert 'HomePage.CHROME -> item { QuickRoutingCard' in home
@@ -45,3 +45,19 @@ assert "state.confirmBackup=true" in privacy
 assert "instanceFollowRedirects = false" in probe and "withTimeoutOrNull" in probe
 assert "Exit check unavailable. Tap Refresh" not in privacy
 assert not (base/"secure/ExitProbeTest.kt").exists()
+stop=(base/"secure/DisconnectActivity.kt").read_text()
+assert "session.submit(keep)" in stop and "confirmFull = true" in stop
+assert 'HomeAction.CONNECT -> dashboard.toggleService()' in landing
+assert 'dashboardViewModel.toggleService()' not in main
+assert main.count('DisconnectActivity.intent(this@MainActivity)')==2
+for path in ('bg/TileService.kt','bg/ServiceNotification.kt','ui/ShortcutActivity.kt'):
+    source=(base/path).read_text()
+    assert "DisconnectActivity." in source and "BoxService.stop()" not in source
+box=(base/'bg/BoxService.kt').read_text()
+assert 'engineGeneration != generation' in box
+assert 'stopService(force = !keep' in box
+stop_path=box.split('private fun stopService(force:',1)[1].split('private suspend fun closeEngineForGuard',1)[0]
+assert stop_path.index('vpn.establishSmartGuard(selectedRoutes') < stop_path.index('PrivacyGuard.pause()') < stop_path.index('closeEngineForGuard()')
+assert 'StopRoutes(true, route.allowed + packageName)' in (base/'bg/VPNService.kt').read_text()
+assert 'Passage(active)' in controls and 'tunnel_mark' in home
+print("Manual stop, route snapshot and refreshed Home wiring passed.")

@@ -28,6 +28,7 @@ type state struct {
  passed,blocked,unknown,closed atomic.Uint64
  mu sync.Mutex
  tracked map[uint64]tracked
+ sweeping bool
  serial uint64
  done chan struct{}
 }
@@ -45,7 +46,7 @@ func SetClassifier(c Classifier) {
  current.Store(next)
  swapMu.Unlock()
  if old!=nil {old.recheck()}
- if next!=nil {go next.sweep()}
+
 }
 
 func classify(s *state,f Flow) (result int32) {
@@ -62,7 +63,13 @@ func allowUid(s *state,uid int32) (ok bool) {
 func allowed(decision int32)bool {return decision>=0||decision==AllowedOther}
 func (s *state) sweep(){
  ticker:=time.NewTicker(200*time.Millisecond);defer ticker.Stop()
- for {select{case <-s.done:return;case <-ticker.C:s.recheck()}}
+ for {
+  select{case <-s.done:return;case <-ticker.C:}
+  s.mu.Lock()
+  if len(s.tracked)==0 {s.sweeping=false;s.mu.Unlock();return}
+  s.mu.Unlock()
+  s.recheck()
+ }
 }
 func (s *state) recheck(){
  s.mu.Lock()
@@ -117,6 +124,9 @@ func Track(f Flow,closer io.Closer)(release func(),ok bool){
  if s.retired.Load()||len(s.tracked)>=8192{s.mu.Unlock();return func(){},false}
  s.serial++;id:=s.serial
  s.tracked[id]=tracked{d,closer}
+ // Start on demand under the same lock as the empty-set check. Native
+ // packet-only tunnels and idle sessions need no periodic sweep.
+ if !s.sweeping {s.sweeping=true;go s.sweep()}
  s.mu.Unlock()
  if !allowUid(s,d){s.recheck();return func(){},false}
  return func(){s.mu.Lock();delete(s.tracked,id);s.mu.Unlock()},true

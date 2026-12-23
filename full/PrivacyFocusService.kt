@@ -2,6 +2,11 @@ package io.nekohasekai.sfa.secure
 
 import android.accessibilityservice.AccessibilityService
 import android.app.KeyguardManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -17,23 +22,48 @@ import android.view.accessibility.AccessibilityWindowInfo
 class PrivacyFocusService:AccessibilityService(){
     private val handler=Handler(Looper.getMainLooper())
     private var running=false
-    private val heartbeat=object:Runnable{
-        override fun run(){
-            if(!running)return
-            refresh()
-            handler.postDelayed(this,if(PrivacyGuard.detectorActive())180L else 1000L)
+    private val power by lazy { getSystemService(PowerManager::class.java) }
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private val heartbeat = Runnable { sample() }
+    private val changed: () -> Unit = {
+        handler.removeCallbacks(heartbeat)
+        handler.post(heartbeat)
+    }
+    private val screen = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (!running) return
+            handler.removeCallbacks(heartbeat)
+            PrivacyGuard.invalidateFocus(true)
+            if (intent.action != Intent.ACTION_SCREEN_OFF) sample()
         }
     }
     override fun onServiceConnected(){
         super.onServiceConnected()
+        if (!running) ContextCompat.registerReceiver(this, screen, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         running=true
         PrivacyGuard.invalidateFocus(true)
-        handler.removeCallbacks(heartbeat);handler.post(heartbeat)
+        PrivacyGuard.refreshSession = changed
+        changed()
+    }
+    // Window events always revalidate immediately. Only renew an active
+    // foreground lease frequently. Sleep until a broadcast or session change
+    // when locked, screen off, disconnected or using screen-only rules.
+    private fun sample() {
+        handler.removeCallbacks(heartbeat)
+        if (!running) return
+        if (!PrivacyGuard.detectorActive() || !power.isInteractive || keyguard.isKeyguardLocked) {
+            PrivacyGuard.focusedWindow(null,true)
+            return
+        }
+        refresh()
+        handler.postDelayed(heartbeat, if (PrivacyGuard.needsRenewal()) 240L else 1800L)
     }
     private fun refresh(){
         val pkg=runCatching{
-            val power=getSystemService(PowerManager::class.java)
-            val keyguard=getSystemService(KeyguardManager::class.java)
             if(!power.isInteractive||keyguard.isKeyguardLocked)return@runCatching null
             val snapshot = windows
             val focused=snapshot.filter{it.isFocused}
@@ -55,8 +85,9 @@ class PrivacyFocusService:AccessibilityService(){
     override fun onAccessibilityEvent(event:AccessibilityEvent?){
         if(!running)return
         // Do not keep trusting the previous app while the window tree changes.
+        if (!PrivacyGuard.detectorActive()) return
         PrivacyGuard.beginWindowCheck()
-        refresh()
+        sample()
     }
     override fun onInterrupt() {
         // Feedback interruption does not unbind the accessibility service.
@@ -71,7 +102,11 @@ class PrivacyFocusService:AccessibilityService(){
     }
     override fun onDestroy(){stopDetection();super.onDestroy()}
     private fun stopDetection(){
-        running=false;handler.removeCallbacksAndMessages(null)
+        if (!running) return
+        running=false
+        if (PrivacyGuard.refreshSession === changed) PrivacyGuard.refreshSession = null
+        unregisterReceiver(screen)
+        handler.removeCallbacksAndMessages(null)
         PrivacyGuard.invalidateFocus(false)
     }
 }

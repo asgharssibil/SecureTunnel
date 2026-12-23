@@ -1,5 +1,7 @@
 package io.nekohasekai.sfa.secure
 
+import androidx.compose.foundation.verticalScroll
+
 import android.Manifest
 import android.content.Intent
 import android.content.ComponentName
@@ -70,7 +72,13 @@ class PrivacyGuardActivity:ComponentActivity(){
     @Composable private fun Screen(){
         val scope=rememberCoroutineScope()
         var saved by remember{mutableStateOf(PrivacyGuard.rules(this@PrivacyGuardActivity))}
-        var draft by remember{mutableStateOf(saved)}
+        val draftSaver = remember {
+            androidx.compose.runtime.saveable.Saver<List<PrivacyRule>, String>(
+                save = { PrivacyGuard.encodeRules(it) },
+                restore = { raw -> runCatching { PrivacyGuard.decodeInstalledRules(this@PrivacyGuardActivity,raw) }.getOrNull() }
+            )
+        }
+        var draft by androidx.compose.runtime.saveable.rememberSaveable(stateSaver=draftSaver){mutableStateOf(saved)}
         var apps by remember{mutableStateOf<List<GuardApp>>(emptyList())}
         var query by remember{mutableStateOf("")}
         var onlySelected by remember{mutableStateOf(false)}
@@ -81,12 +89,14 @@ class PrivacyGuardActivity:ComponentActivity(){
         var showAll by remember{mutableStateOf(false)}
         var showSetup by remember{mutableStateOf(false)}
         var confirm by remember{mutableStateOf(false)}
+        var setupNeeded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+        var returned by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
         var message by remember{mutableStateOf("")}
         var vpnStatus by remember{mutableStateOf<Int?>(null)}
         var flags by remember{mutableIntStateOf(-1)}
         var routes by remember{mutableStateOf<Map<String,Int>>(emptyMap())}
         var observing by remember { mutableStateOf(false) }
-        var detector by remember{mutableStateOf(PrivacyGuard.detectorConnected())}
+        val detector by PrivacyGuard.detectorState.collectAsState()
         var configured by remember { mutableStateOf(detectorConfigured()) }
         val detectorStatus = when {
             detector -> "Foreground detector connected"
@@ -95,10 +105,10 @@ class PrivacyGuardActivity:ComponentActivity(){
             else -> "Foreground detector disconnected"
         }
         fun refreshDetector() {
-            detector = PrivacyGuard.detectorConnected()
             configured = detectorConfigured()
         }
         fun openAccessibility() {
+            returned = true
             runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 .onFailure { message = "Open Android Settings → Accessibility → Installed apps." }
         }
@@ -140,19 +150,13 @@ class PrivacyGuardActivity:ComponentActivity(){
             catch(e:Exception){failed=true}
             finally{loading=false}
         }
-        LaunchedEffect(observing) {
-            while (observing) {
-                val connected = PrivacyGuard.detectorConnected()
-                if (connected != detector) refreshDetector()
-                delay(500)
-            }
-        }
-        LaunchedEffect(saved,observing){
+        LaunchedEffect(detector) { refreshDetector() }
+        LaunchedEffect(saved,observing,diagnostics){
             while(observing){
                 vpnStatus=QuickRouting.serviceStatus(this@PrivacyGuardActivity)
                 flags=QuickRouting.protection(this@PrivacyGuardActivity)
                 routes=if(vpnStatus==Status.Started.ordinal)QuickRouting.actualRoutes(this@PrivacyGuardActivity,saved.map{it.pkg}.toSet()) else emptyMap()
-                tick++;delay(1000)
+                tick++;delay(if (diagnostics) 1000L else 3000L)
             }
         }
         val vpn=vpnStatus==Status.Started.ordinal
@@ -171,12 +175,17 @@ class PrivacyGuardActivity:ComponentActivity(){
                     (key.isBlank()||guardSearchKey(a.label).contains(key)||guardSearchKey(a.pkg).contains(key))
             }.sortedWith(compareByDescending<GuardApp>{it.pkg in selected}.thenByDescending{it.ordinary}.thenBy(String.CASE_INSENSITIVE_ORDER){it.label})
         }
-        fun change(rule:PrivacyRule){draft=(draft.filterNot{it.pkg==rule.pkg}+rule).sortedBy{it.pkg}}
+        fun change(rule: PrivacyRule) {
+            val adding = rule.foreground && draft.none { it.pkg == rule.pkg && it.foreground }
+            draft=(draft.filterNot{it.pkg==rule.pkg}+rule).sortedBy{it.pkg}
+            if (adding && !PrivacyGuard.detectorConnected()) setupNeeded = true
+        }
         fun needsDetectorForNewRules() = draft.any { next ->
             next.foreground && saved.none { it.pkg == next.pkg && it.foreground }
         } && !PrivacyGuard.detectorConnected()
         fun apply(){
             if (needsDetectorForNewRules()) {
+                setupNeeded = true
                 message = "Foreground detector unavailable. Enable it before adding foreground-only rules."
                 return
             }
@@ -264,7 +273,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                 }
                                 if (!detector && saved.any { it.foreground }) {
                                     Text("Foreground-only apps stay blocked even when open until detection reconnects.", color=MaterialTheme.colorScheme.error)
-                                    TextButton(onClick={openAccessibility()}) { Text("Open Accessibility") }
+                                    TextButton(onClick={setupNeeded=true}) { Text("Fix foreground access") }
                                 }
                                 if(flags<0||flags and 2==0)Text("System lockdown not confirmed",color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodySmall)
                                 if(showSetup){
@@ -359,7 +368,7 @@ class PrivacyGuardActivity:ComponentActivity(){
                                                     style=MaterialTheme.typography.bodyMedium)
                                                 Text("Location permission is unrelated. Switching off foreground-only access and saving allows background traffic while unlocked.",
                                                     style=MaterialTheme.typography.bodySmall)
-                                                Button(onClick={openAccessibility()},modifier=Modifier.fillMaxWidth()){Text("Open Accessibility")}
+                                                Button(onClick={setupNeeded=true},modifier=Modifier.fillMaxWidth()){Text("Fix foreground access")}
                                                 TextButton(onClick={refreshDetector(); message = if(detector) "Foreground detector connected" else "Still disconnected. Check the main Accessibility switch."}) { Text("Check again") }
                                             }
                                         }
@@ -411,15 +420,33 @@ class PrivacyGuardActivity:ComponentActivity(){
                 Button(onClick={confirm=true},enabled=changed&&canEdit,modifier=Modifier.fillMaxWidth().padding(vertical=8.dp)){Text(if(busy)"Applying…" else "Save guard settings")}
             }
         }
-        if (confirm && !detector && needsDetectorForNewRules()) AlertDialog(
-            onDismissRequest = { confirm = false },
-            title = { Text("Enable foreground detection first") },
-            text = { Text("Without a connected detector, foreground-only apps lose Internet even when open. Enable SecureTunnel Privacy Guard in Accessibility, then return and save. Existing protection stays in place.") },
-            confirmButton = { TextButton(onClick = {
-                confirm = false
-                openAccessibility()
-            }) { Text("Open Accessibility") } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } }
+        if (setupNeeded || (confirm && needsDetectorForNewRules())) AlertDialog(
+            onDismissRequest = { setupNeeded=false; confirm=false },
+            title = { Text(if (detector) "Foreground detection ready" else "Enable foreground detection first") },
+            text = {
+                Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (detector) {
+                        Text(if (changed) "Connected. Review your selection and save to apply it." else "Connected. Open the protected app to test it.")
+                    } else {
+                        Text(detectorStatus, color=MaterialTheme.colorScheme.error)
+                        Text("Existing foreground-only apps stay blocked until connected. New rules are pending. Location access is unrelated.")
+                        Text("1. In Accessibility → Installed apps, open SecureTunnel Privacy Guard and turn on the main switch. The shortcut is optional.")
+                        if (configured == true) Text("Already on? Check the main switch and reconnect the service if necessary.")
+                        if (returned || android.os.Build.VERSION.SDK_INT >= 33) {
+                            Text("2. Greyed out or access denied?", fontWeight=FontWeight.Bold)
+                            Text("Tap the disabled entry once. Open App info → ⋮ → Allow restricted settings if available. Then repeat step 1. Only grant Accessibility to a trusted build. It can access screen content.")
+                            OutlinedButton(onClick={appSettings(packageName)},modifier=Modifier.fillMaxWidth()){Text("Open App info")}
+                        }
+                        Text("You can cancel and turn off Foreground-only Internet. Saving that change permits background traffic while unlocked.",style=MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (detector) TextButton(onClick={setupNeeded=false;confirm=false}) { Text("Continue") }
+                else TextButton(onClick={setupNeeded=true;confirm=false;openAccessibility()}){Text("Open Accessibility")}
+            },
+            dismissButton = { if (!detector) TextButton(onClick = { setupNeeded=false;confirm=false }) { Text("Cancel") } }
         )
         else if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Apply App Privacy Guard?")},text={Text("Selected apps and shared UIDs are forced into VPN. Unknown packets and ambiguous system traffic are denied when necessary, which may affect unrelated apps. Android Lockdown is required for protection if SecureTunnel stops. A connected save briefly blocks all network apps while rebuilding the VPN, including bypass apps. If reload fails, review the connection status before use. If a local guard is active, it remains active; removed apps may stay blocked until reconnect.")},confirmButton={TextButton(onClick={confirm=false;apply()}){Text("Save")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
     }
