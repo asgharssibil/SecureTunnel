@@ -17,6 +17,9 @@ import org.json.JSONObject
 import org.json.JSONArray
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import android.os.Looper
 import java.util.concurrent.atomic.AtomicLong
 
 data class PrivacyRule(val pkg:String,val foreground:Boolean=true,val screenOff:Boolean=true,val location:Boolean=true)
@@ -105,7 +108,10 @@ object PrivacyGuard {
         return if(include)apps+protected else apps-protected
     }
 
-    private data class Focus(val pkg:String?,val until:Long,val connected:Boolean)
+    private data class Focus(
+        val pkg: String?, val until: Long, val connected: Boolean,
+        val checking: CountDownLatch? = null
+    )
     @Volatile private var focus=Focus(null,0,false)
     private data class Session(
         val context:Context,
@@ -119,11 +125,17 @@ object PrivacyGuard {
         val power=context.getSystemService(PowerManager::class.java)
         val keyguard=context.getSystemService(KeyguardManager::class.java)
         val connectivity=context.getSystemService(ConnectivityManager::class.java)
+        val missingOwner = AtomicLong()
+        val deniedSystemDns = AtomicLong()
+        val deniedSystemOther = AtomicLong()
     }
     @Volatile private var session:Session?=null
     private data class Diagnostic(
         val lastFocus:AtomicLong=AtomicLong(),
         val lastPermit:AtomicLong=AtomicLong(),
+        val permits:AtomicLong=AtomicLong(),
+        val lastDenied:AtomicLong=AtomicLong(),
+        val checkTimeouts:AtomicLong=AtomicLong(),
         val exitWall:AtomicLong=AtomicLong(),
         val exitElapsed:AtomicLong=AtomicLong(),
         val firstDropWall:AtomicLong=AtomicLong(),
@@ -144,16 +156,26 @@ object PrivacyGuard {
     }
     // A window event invalidates the old lease before reading a new focus.
     // No activity text, UI tree content, usage history or location is recorded.
+    // Only the main-thread accessibility callbacks publish focus. Mark the
+    // old observation unusable before querying Android. Network workers can
+    // wait briefly for a fresh result, never grant based on the old one.
+    fun beginWindowCheck() {
+        val old = focus
+        focus = Focus(old.pkg, 0, true, if (old.pkg != null && old.until > SystemClock.elapsedRealtime()) CountDownLatch(1) else null)
+        old.checking?.countDown()
+    }
     fun invalidateFocus(connected:Boolean){
         val old=focus
         focus=Focus(old.pkg,0,connected)
         if(!connected){observeExit(old.pkg);focus=Focus(null,0,false)}
+        old.checking?.countDown()
     }
     fun focusedWindow(pkg:String?,connected:Boolean){
         val old=focus
         if(old.pkg!=pkg)observeExit(old.pkg)
         focus=Focus(pkg,if(pkg!=null&&connected)SystemClock.elapsedRealtime()+LEASE_MS else 0,connected)
-        if (connected && pkg != null && (old.pkg != pkg || old.until == 0L)) {
+        old.checking?.countDown()
+        if (connected && pkg != null && (old.pkg != pkg || old.until == 0L && old.checking == null)) {
             session?.byUid?.forEach { (u, rules) ->
                 if (rules.any { it.foreground && it.pkg == pkg }) diag(u).lastFocus.set(System.currentTimeMillis())
             }
@@ -169,11 +191,25 @@ object PrivacyGuard {
         if(rs.any{it.screenOff||it.foreground}&&!screenOkay(s))return false
         val fg=rs.filter{it.foreground}
         if(fg.isEmpty())return true
-        val f=focus
-        return f.connected&&f.until>SystemClock.elapsedRealtime()&&fg.any{it.pkg==f.pkg}
+        val before = focus
+        val check = before.checking
+        if (check != null) {
+            if (fg.none { it.pkg == before.pkg } || Looper.myLooper() == Looper.getMainLooper()) return false
+            val finished = try { check.await(40, TimeUnit.MILLISECONDS) }
+                catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
+            if (!finished) {
+                diag(u).checkTimeouts.incrementAndGet()
+                return false
+            }
+            if (!screenOkay(s)) return false
+        }
+        val f = focus
+        return session === s && s.ready && f.checking == null && f.connected &&
+            f.until > SystemClock.elapsedRealtime() && fg.any { it.pkg == f.pkg }
     }
     private fun drop(uid:Int){
         val d=diag(uid);d.drops.incrementAndGet()
+        d.lastDenied.set(System.currentTimeMillis())
         val exit=d.exitElapsed.get()
         if(exit>0&&d.firstDropWall.compareAndSet(0,System.currentTimeMillis())){
             d.delay.set((SystemClock.elapsedRealtime()-exit).coerceAtLeast(0))
@@ -206,13 +242,15 @@ object PrivacyGuard {
                         InetSocketAddress(InetAddresses.parseNumericAddress(sourceAddress),sourcePort),
                         InetSocketAddress(InetAddresses.parseNumericAddress(destinationAddress),destinationPort))
                 }.getOrDefault(-1)
-                if(u<0)return UNKNOWN
+                if(u<0){s.missingOwner.incrementAndGet();return UNKNOWN}
                 if(u in s.byUid){
                     // Detect package/UID reuse instead of trusting an old package mapping.
                     val owners=runCatching{s.context.packageManager.getPackagesForUid(u)?.toSet()}.getOrNull()?:return UNKNOWN
                     if(s.byUid.getValue(u).none{it.pkg in owners})return UNKNOWN
                     if(uidAllowed(s,u)){
-                        diag(u).lastPermit.set(System.currentTimeMillis())
+                        val d = diag(u)
+                        d.lastPermit.set(System.currentTimeMillis())
+                        d.permits.incrementAndGet()
                         return u
                     }
                     drop(u);return BLOCKED
@@ -220,7 +258,12 @@ object PrivacyGuard {
                 // Shared/system DNS and delegated system sockets cannot be
                 // attributed to a selected application. Fail closed while any
                 // selected UID is blocked; this can interrupt other apps' DNS.
-                if(u%100000<10000)return if(s.byUid.keys.all{uidAllowed(s,it)})OTHER else UNKNOWN
+                if (u % 100000 < 10000) {
+                    if (s.byUid.keys.all { uidAllowed(s,it) }) return OTHER
+                    if (destinationPort == 53 || destinationPort == 853) s.deniedSystemDns.incrementAndGet()
+                    else s.deniedSystemOther.incrementAndGet()
+                    return UNKNOWN
+                }
                 val owners=runCatching{s.context.packageManager.getPackagesForUid(u)?.toSet()}.getOrNull()?:return UNKNOWN
                 if(owners.any{it in s.selected})return BLOCKED // changed UID: reconnect needed
                 return OTHER
@@ -251,6 +294,14 @@ object PrivacyGuard {
         if(r.foreground&&focus.until<=SystemClock.elapsedRealtime())return "Foreground unconfirmed · Internet Blocked"
         return if(uidAllowed(s,u))"Internet Allowed · policy" else "App in Background · Internet Blocked"
     }
+    fun sessionCounters(): List<Pair<String, Long>> {
+        val s = session ?: return emptyList()
+        return listOf(
+            "Owner not identified" to s.missingOwner.get(),
+            "System DNS port blocks" to s.deniedSystemDns.get(),
+            "Other system blocks" to s.deniedSystemOther.get()
+        )
+    }
     fun diagnostics(c:Context,pkg:String):List<Pair<String,String>>{
         val s=session
         val d=uid(c,pkg)?.let{diagnostics[it]}
@@ -258,6 +309,9 @@ object PrivacyGuard {
         return listOf(
             "Last confirmed foreground entry" to date(d?.lastFocus?.get()?:0),
             "Last UID allow decision" to date(d?.lastPermit?.get()?:0),
+            "UID allow decisions" to (d?.permits?.get()?.toString() ?: "0"),
+            "Last UID deny decision" to date(d?.lastDenied?.get() ?: 0),
+            "Window check timeouts" to (d?.checkTimeouts?.get()?.toString() ?: "0"),
             "Last observed foreground exit" to date(d?.exitWall?.get()?:0),
             "First denied packet after exit" to date(d?.firstDropWall?.get()?:0),
             "Observed exit → first denied packet" to (d?.delay?.get()?.takeIf{it>=0}?.let{"$it ms"}?:"Not measured"),

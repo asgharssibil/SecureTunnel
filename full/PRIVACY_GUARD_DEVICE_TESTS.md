@@ -12,3 +12,11 @@ Do not mark device protection certified from compilation, source assertions, or 
 - Verify battery impact and throughput under sustained traffic. No network endpoints or payloads are retained by the guard diagnostics.
 
 Stable release gate: successful CI + actual device evidence of supported behavior; unresolved limitations are displayed and documented.
+
+## Foreground sending regression on the Android test branch
+
+1. Confirm detector connected, VPN connected and gate attached. Use a single test app with foreground-only access. Note the UID counters before the test.
+2. Open that app, bring up the keyboard, type and send one non-sensitive test message. Keep the app in focus. Repeat after hiding the keyboard. Existing connections should survive an ordinary same-app window refresh.
+3. Switch to another app, lock the screen, open Recents and the notification shade. Verify traffic is denied in each case. Test keyboard interaction with the second app. Confirm that the first app stays blocked.
+4. Return to the Guard panel. Its own window has focus, so the protected app should now show a background block. Check the previous foreground and allow timestamps and window check timeouts. A policy allow decision does not prove delivery to the server.
+5. Repeat with a second protected app. Compare device-wide owner lookup failures and system DNS port blocks. These totals cannot identify an originating app. Unknown owners and ambiguous delegated traffic remain restricted.

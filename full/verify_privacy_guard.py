@@ -96,3 +96,11 @@ assert "PrivacyGuard.invalidateFocus(false)" in focus
 assert "needsDetectorForNewRules()" in ui and "Enable foreground detection first" in ui
 assert "Last confirmed foreground entry" in guard and "Last UID allow decision" in guard
 print("Foreground detector recovery and setup wiring passed")
+
+assert "active.type != AccessibilityWindowInfo.TYPE_INPUT_METHOD" in focus
+assert "snapshot.singleOrNull { it.isActive }" in focus
+assert "PrivacyGuard.beginWindowCheck()" in focus
+assert "check.await(40, TimeUnit.MILLISECONDS)" in guard
+assert "f.checking == null && f.connected" in guard
+assert "s.byUid.keys.all { uidAllowed(s,it) }" in guard
+assert "PrivacyGuard.sessionCounters()" in ui

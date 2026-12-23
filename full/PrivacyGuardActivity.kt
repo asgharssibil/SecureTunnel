@@ -310,6 +310,11 @@ class PrivacyGuardActivity:ComponentActivity(){
                                     Text("Live Protection Status",fontWeight=FontWeight.SemiBold)
                                     val live=remember(tick,old,rule,vpn,routes){if(old!=rule)"Pending save" else PrivacyGuard.appStatus(this@PrivacyGuardActivity,rule,routes[a.pkg]?:-1,vpn)}
                                     Text(live,color=MaterialTheme.colorScheme.primary)
+                                    if (old == rule && vpn && rule.foreground) {
+                                        Text("Opening this screen moves the other app to the background. Check the last session below.", style=MaterialTheme.typography.bodySmall)
+                                        val evidence = remember(tick, a.pkg) { PrivacyGuard.diagnostics(this@PrivacyGuardActivity, a.pkg) }
+                                        for ((label, value) in evidence.take(5)) Text("$label: $value", style=MaterialTheme.typography.bodySmall)
+                                    }
                                     if(rule.location){
                                         for((k,v) in locationRows(a.pkg))Text("$k: $v",style=MaterialTheme.typography.bodySmall)
                                         if(permission(a.pkg,Manifest.permission.ACCESS_FINE_LOCATION)||permission(a.pkg,Manifest.permission.ACCESS_COARSE_LOCATION)||permission(a.pkg,Manifest.permission.ACCESS_BACKGROUND_LOCATION))Text("Warning: location permission granted",color=MaterialTheme.colorScheme.error)
@@ -335,6 +340,8 @@ class PrivacyGuardActivity:ComponentActivity(){
                             Text("Passed packets: ${stats.optLong("passed_packets")}")
                             Text("Blocked packets: ${stats.optLong("blocked_packets")}")
                             Text("Unknown / malformed: ${stats.optLong("unknown_packets")}")
+                            Text("Session totals across all apps",fontWeight=FontWeight.Bold)
+                            for ((label, count) in PrivacyGuard.sessionCounters()) Text("$label: $count")
                             Text("Closed compatible associations: ${stats.optLong("closed_associations")}")
                             Text("Native WireGuard blocks packet data; Android sockets can remain open until timeout. Counters do not include traffic outside the VPN or delegated app requests.",style=MaterialTheme.typography.bodySmall)
                             for(r in saved){
