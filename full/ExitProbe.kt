@@ -23,7 +23,7 @@ data class ExitAudit(val ip: String, val country: String, val city: String, val 
 
 internal enum class ExitSource(val label: String, val endpoint: String) {
     IP_INFO("IPinfo", "https://ipinfo.io/json"),
-    GEOJS("GeoJS", "https://get.geojs.io/v1/ip/geo.json"),
+    IPWHOIS("IPWhois", "https://ipwho.is/"),
     CLOUDFLARE("Cloudflare", "https://1.1.1.1/cdn-cgi/trace")
 }
 
@@ -43,11 +43,15 @@ internal object ExitProbe {
 
     private fun parse(source: ExitSource, body: String): ExitAudit {
         val fields = when (source) {
-            ExitSource.IP_INFO, ExitSource.GEOJS -> {
+            ExitSource.IP_INFO, ExitSource.IPWHOIS -> {
                 val json = JSONObject(body)
-                ExitAudit(json.optString("ip").trim(), json.optString(if (source == ExitSource.GEOJS) "country_code" else "country"),
+                val zone = if (source == ExitSource.IPWHOIS) {
+                    require(json.opt("success") == true)
+                    json.optJSONObject("timezone")?.optString("id").orEmpty()
+                } else json.optString("timezone")
+                ExitAudit(json.optString("ip").trim(), json.optString(if (source == ExitSource.IPWHOIS) "country_code" else "country"),
                     json.optString("city").takeIf { !json.isNull("city") && it.none(Char::isISOControl) }
-                        ?.take(80).orEmpty(), json.optString("timezone").takeIf { it in zones }.orEmpty())
+                        ?.take(80).orEmpty(), zone.takeIf { it in zones }.orEmpty())
             }
             ExitSource.CLOUDFLARE -> {
                 val lines = body.lineSequence().map { it.trim() }.toList()

@@ -95,7 +95,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
     val state = remember(context) {
         HomePrivacyState().apply {
             consent = prefs.getBoolean("consent", false)
-            multi = consent && prefs.getBoolean("multi_exit_v1", false)
+            multi = consent && prefs.getBoolean("multi_exit_ipwhois_v2", false)
             backup = consent && prefs.getBoolean("cloudflare_fallback_v1", false)
             lastProtection = prefs.getInt("last_protection", -1)
             mode = SmartGuardPolicy.mode(context)
@@ -168,7 +168,7 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
         if(!visible){state.progress="Paused while Home is hidden";return@LaunchedEffect}
         state.checking=true
         try {
-            state.progress="Checking VPN exit with IPinfo…"
+            state.progress=if(state.multi) "Checking VPN exit with IPWhois…" else "Checking VPN exit with IPinfo…"
             delay(600)
             val n = runCatching { activeTunnel(cm) }.getOrNull()
             if(n==null){
@@ -181,18 +181,18 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
                 n.openConnection(url) as HttpURLConnection
             }
             val before = PrivacyGuard.systemDnsBlocks()
-            val primary = sample(ExitSource.IP_INFO)
+            val primary = sample(if (state.multi) ExitSource.IPWHOIS else ExitSource.IP_INFO)
             val systemDnsBlocked = PrivacyGuard.systemDnsBlocks() > before
             val note = if (primary.report == null && systemDnsBlocked)
                 " Guard also blocked system DNS during this check. Counts include other apps." else ""
             val result = if (state.multi && !primary.networkChanged && state.consent && sameVpn()) {
-                state.progress = "Comparing exit IP and country with GeoJS…"
-                val geo = sample(ExitSource.GEOJS)
-                val samples = linkedMapOf(ExitSource.IP_INFO to primary, ExitSource.GEOJS to geo)
+                state.progress = "Comparing exit IP and country with Cloudflare…"
+                val geo = sample(ExitSource.CLOUDFLARE)
+                val samples = linkedMapOf(ExitSource.IPWHOIS to primary, ExitSource.CLOUDFLARE to geo)
                 if (samples.values.any { it.report?.country.isNullOrBlank() } &&
                     !geo.networkChanged && state.multi && state.consent && sameVpn()) {
-                    state.progress = "Checking a second source with Cloudflare…"
-                    samples[ExitSource.CLOUDFLARE] = sample(ExitSource.CLOUDFLARE)
+                    state.progress = "Retrying with IPinfo…"
+                    samples[ExitSource.IP_INFO] = sample(ExitSource.IP_INFO)
                 }
                 ExitProbe.compare(samples)
             } else if (primary.report == null && !primary.networkChanged && state.backup &&
@@ -250,9 +250,9 @@ fun rememberHomePrivacy(status:Status,visible:Boolean,profileId:Long,routeKey:St
     if(state.askMulti && state.consent) AlertDialog(
         onDismissRequest={state.askMulti=false},
         title={Text("Compare exit reports?")},
-        text={Text("Each check contacts IPinfo and GeoJS over the VPN. Cloudflare is used if a report is missing. Each service sees the request IP. Custom routing may expose a direct IP. Only matching IP and country reports are accepted.")},
+        text={Text("Each check contacts IPWhois and Cloudflare over the VPN. IPinfo is used if a report is missing. Each service sees the request IP. Custom routing may expose a direct IP. Only matching IP and country reports are accepted.")},
         confirmButton={TextButton(onClick={
-            prefs.edit().putBoolean("multi_exit_v1",true).apply()
+            prefs.edit().remove("multi_exit_v1").putBoolean("multi_exit_ipwhois_v2",true).apply()
             state.askMulti=false
             state.multi=true
         }){Text("Enable and check")}},
@@ -289,7 +289,7 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
                 Text("Automatic exit check",Modifier.weight(1f))
                 Switch(checked=state.consent,onCheckedChange={on->
                     if(on)state.confirm=true else {
-                        prefs.edit().putBoolean("consent",false).remove("multi_exit_v1").remove("cloudflare_fallback_v1").apply()
+                        prefs.edit().putBoolean("consent",false).remove("multi_exit_v1").remove("multi_exit_ipwhois_v2").remove("cloudflare_fallback_v1").apply()
                         state.multi=false;state.askMulti=false;state.consent=false;state.backup=false;state.audit=null;state.confirmBackup=false
                     }
                 })
@@ -298,11 +298,13 @@ fun HomePrivacyCard(state:HomePrivacyState,running:Boolean,balance:Boolean){
             Text(state.progress,style=MaterialTheme.typography.bodySmall,
                 color=if(state.failed)MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
             if (state.lastAttempt.isNotBlank()) Text("Last check · "+state.lastAttempt,style=MaterialTheme.typography.labelSmall)
+            if (state.consent && !state.multi && prefs.getBoolean("multi_exit_v1",false))
+                Text("Provider changed to IPWhois. Enable two-source verification again to approve it.",style=MaterialTheme.typography.bodyMedium)
             if (state.consent) Row(verticalAlignment=Alignment.CenterVertically) {
                 Text("Verify with two sources",Modifier.weight(1f))
                 Switch(checked=state.multi,onCheckedChange={on->
                     if (on) state.askMulti=true else {
-                        prefs.edit().remove("multi_exit_v1").apply()
+                        prefs.edit().remove("multi_exit_ipwhois_v2").apply()
                         state.multi=false
                     }
                 })
